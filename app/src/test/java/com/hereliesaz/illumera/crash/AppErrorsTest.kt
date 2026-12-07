@@ -62,6 +62,30 @@ class AppErrorsTest {
     }
 
     @Test
+    fun torrServerStartTimeoutIsASourceFailure() {
+        assertTrue(isExpectedTorrentMetadataTimeout("LumeraTorrent", "Stream error: Torrent error: TorrServer failed to start within 10 seconds"))
+        assertFalse(isExpectedTorrentMetadataTimeout("Other", "TorrServer failed to start within 10 seconds"))
+    }
+
+    @Test
+    fun remoteProviderFailuresAreNotFiled() {
+        assertTrue(isExpectedRemoteFailure(RuntimeException("HTTP 504 ")))
+        assertTrue(isExpectedRemoteFailure(RuntimeException("import", RuntimeException("Use JsonReader.setStrictness(Strictness.LENIENT) to accept malformed JSON at line 1 column 1 path \$"))))
+        // A library refresh joins one message per provider.
+        assertTrue(isExpectedRemoteFailure(IllegalStateException(
+            "YouTube Trailers: HTTP 402 ; SeedSphere: Unable to resolve host \"seedsphere.fly.dev\": No address associated with hostname; Stremio Stats: Unable to parse TLS packet header"
+        )))
+    }
+
+    @Test
+    fun aRealBugAmongProviderFailuresIsStillFiled() {
+        assertFalse(isExpectedRemoteFailure(IllegalStateException("A: HTTP 402 ; B: NullPointerException in parser")))
+        assertFalse(isExpectedRemoteFailure(IllegalStateException("HTTP 400 bad request")))
+        assertFalse(isExpectedRemoteFailure(RuntimeException("plain")))
+        assertFalse(isExpectedRemoteFailure(null))
+    }
+
+    @Test
     fun uncaughtHandlerReceivesRedactedError() {
         var seen: Throwable? = null
         val handler = redactingHandler { _, e -> seen = e }

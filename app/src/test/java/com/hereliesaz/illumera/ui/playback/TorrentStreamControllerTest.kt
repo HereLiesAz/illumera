@@ -18,7 +18,9 @@ class TorrentStreamControllerTest {
     private class FakeLauncher : TorrentServiceLauncher {
         val starts = mutableListOf<Triple<String, Int, String>>()
         var stops = 0
+        var startFailure: RuntimeException? = null
         override fun start(magnet: String, fileIdx: Int, fileName: String) {
+            startFailure?.let { throw it }
             starts += Triple(magnet, fileIdx, fileName)
         }
         override fun stop() { stops++ }
@@ -227,6 +229,15 @@ class TorrentStreamControllerTest {
             this.onBlocked = onBlocked
             return { watchEnded = true }
         }
+    }
+
+    @Test
+    fun `a service start refused in the background is a failed source, not a crash`() {
+        launcher.startFailure = IllegalStateException("Not allowed to start service")
+        val errors = mutableListOf<String>()
+        controller.start("magnet:?xt=urn:btih:abc", 0, "a.mkv", onError = { errors += it }, onReady = {})
+        assertEquals(1, errors.size)
+        assertNull(callbacks.ready)
     }
 
     @Test

@@ -35,7 +35,7 @@ object AppErrors {
         // Missing torrent peers is a source failure, not an application crash.
         // TorrentService has already signalled sourceError for ranked fallback.
         if (isExpectedTorrentMetadataTimeout(tag, message) || isExpectedDebridMiss(tag, message)) return
-        if (isOffline(error)) return
+        if (isOffline(error) || isExpectedRemoteFailure(error)) return
         if (!CrashReporting.isAvailable() || !ACRA.isInitialised) return
 
         val callSite = Throwable().stackTrace
@@ -55,7 +55,11 @@ object AppErrors {
  * Logged, never filed: it says nothing about the app, and one outage filed a dozen issues.
  */
 internal fun isExpectedTorrentMetadataTimeout(tag: String, message: String): Boolean =
-    tag == "LumeraTorrent" && message.contains("Timed out waiting for torrent metadata from peers")
+    tag == "LumeraTorrent" && (
+        message.contains("Timed out waiting for torrent metadata from peers") ||
+            // The engine binary didn't come up on this device; the session already moves to the next source.
+            message.contains("TorrServer failed to start within")
+        )
 
 /**
  * The debrid service didn't have, or didn't finish, this torrent. That is the source failing,
@@ -74,6 +78,27 @@ internal fun isOffline(error: Throwable?): Boolean =
                 it is java.net.SocketTimeoutException ||
                 // OkHttp's call timeout ("timeout") and dropped connections.
                 it is java.io.InterruptedIOException
+        }
+
+private val REMOTE_FAILURE = Regex(
+    """HTTP (?:402|408|429|5\d\d)\b|Unable to resolve host|Unable to parse TLS packet|""" +
+        """Use JsonReader\.setStrictness|MalformedJsonException|SSLHandshakeException|SSLException"""
+)
+
+/**
+ * A remote service failed or answered with something that isn't what it claims to be (a
+ * paywall or overload status, a TLS hiccup, an HTML page where JSON should be). That is the
+ * provider's state, not an app defect. A refresh across many providers joins their messages
+ * with ';', so a message counts only when every part is one of these: a real bug inside such
+ * a list is still filed.
+ */
+internal fun isExpectedRemoteFailure(error: Throwable?): Boolean =
+    generateSequence(error) { it.cause.takeIf { cause -> cause !== it } }
+        .take(10)
+        .mapNotNull { it.message }
+        .any { message ->
+            val parts = message.split(';').map { it.trim() }.filter { it.isNotEmpty() }
+            parts.isNotEmpty() && parts.all { REMOTE_FAILURE.containsMatchIn(it) }
         }
 
 private val URL = Regex("""\b([a-zA-Z][a-zA-Z0-9+.-]*://)(?:[^@/\s?#]*@)?([^/\s?#@]+)[^\s"')]*""")

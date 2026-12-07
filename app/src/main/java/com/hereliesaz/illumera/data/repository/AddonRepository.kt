@@ -7,6 +7,7 @@ import com.hereliesaz.illumera.data.model.AddonEntity
 import com.hereliesaz.illumera.data.model.CatalogConfigEntity
 import com.hereliesaz.illumera.data.model.stremio.CatalogManifest
 import com.hereliesaz.illumera.data.model.stremio.MetaItem
+import com.hereliesaz.illumera.data.model.stremio.withCleanVideos
 import com.hereliesaz.illumera.data.model.stremio.Stream
 import com.hereliesaz.illumera.data.remote.StremioApiService
 import com.hereliesaz.illumera.domain.ScreenGenreRows
@@ -158,7 +159,7 @@ class AddonRepository @Inject constructor(
     /** Validate a single MetaItem from getMeta() — returns null if Gson injected nulls */
     @Suppress("SENSELESS_COMPARISON")
     private fun MetaItem?.sanitize(): MetaItem? =
-        this?.takeIf { it.id != null && it.name != null && it.type != null }
+        this?.takeIf { it.id != null && it.name != null && it.type != null }?.withCleanVideos()
     private val CATALOG_TIMEOUT_MS = 10_000L // 10 seconds per catalog request
     private val TAG = "AddonRepository"
     private val STREAM_TIMEOUT_MS = 20_000L  // 20 seconds per stream request (torrent addons need more time)

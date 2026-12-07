@@ -47,3 +47,18 @@ data class CatalogResponse(
     val metas: List<MetaItem>? = null,
     val hasMore: Boolean? = null
 )
+
+/**
+ * Gson writes a JSON `null` straight into a non-null Kotlin field, so an addon's video with
+ * `"id": null` or `"title": null` becomes a [MetaVideo] that throws on `hashCode()` (the crash
+ * behind #422 when Details keyed `remember` on the list). Drops videos with no id or no
+ * object at all, and gives a nameless one the default title.
+ */
+fun MetaItem.withCleanVideos(): MetaItem {
+    val raw: List<MetaVideo?> = videos ?: return this
+    val clean = raw.mapNotNull { v ->
+        if (v == null || (v.id as String?) == null) null
+        else if ((v.title as String?) == null) v.copy(title = "Episode") else v
+    }
+    return copy(videos = clean)
+}

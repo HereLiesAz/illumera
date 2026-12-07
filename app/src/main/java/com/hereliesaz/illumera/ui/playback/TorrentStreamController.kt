@@ -5,6 +5,7 @@ import android.content.Intent
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.core.content.ContextCompat
 import com.hereliesaz.illumera.crash.AppErrors
 import com.hereliesaz.illumera.data.torrent.TorrentProgress
 import com.hereliesaz.illumera.data.torrent.TorrentGate
@@ -33,7 +34,9 @@ internal interface TorrentCallbackRegistry {
 
 private class ContextTorrentServiceLauncher(private val context: Context) : TorrentServiceLauncher {
     override fun start(magnet: String, fileIdx: Int, fileName: String) {
-        context.startService(Intent(context, TorrentService::class.java).apply {
+        // The service enters the foreground itself; startService() is refused outright once
+        // the app is in the background (BackgroundServiceStartNotAllowedException on Android 12+).
+        ContextCompat.startForegroundService(context, Intent(context, TorrentService::class.java).apply {
             putExtra("MAGNET_LINK", magnet)
             putExtra("FILE_IDX", fileIdx)
             putExtra("FILE_NAME", fileName)
@@ -153,7 +156,14 @@ class TorrentStreamController internal constructor(
         }
         installedReady = ready
         callbacks.install(ready, error, progressCallback)
-        launcher.start(magnet, fileIdx, fileName)
+        try {
+            launcher.start(magnet, fileIdx, fileName)
+        } catch (e: IllegalStateException) {
+            // Android refuses to start the service while the app is in the background (a late
+            // playback request after the user left). That is a failed source, not a crash.
+            fail("Can't start the torrent engine while the app is in the background", errorContext, onError)
+            return
+        }
         // The VPN dropping mid-stream stops the torrent too.
         endWatch?.invoke()
         endWatch = gate.watch { reason -> fail(reason, errorContext, onError) }
