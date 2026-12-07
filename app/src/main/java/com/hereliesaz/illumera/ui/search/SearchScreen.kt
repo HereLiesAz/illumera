@@ -8,10 +8,8 @@ import com.hereliesaz.illumera.ui.navigation.focus.rememberFocusMemory
 import com.hereliesaz.illumera.ui.navigation.focus.restorableFocus
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.focusGroup
-import androidx.compose.foundation.focusable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.foundation.layout.*
@@ -29,12 +27,9 @@ import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.grid.itemsIndexed
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.Backspace
 import androidx.compose.material.icons.filled.History
-import androidx.compose.material.icons.filled.Keyboard
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.Search
-import androidx.compose.material.icons.filled.SpaceBar
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -43,18 +38,15 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.focus.FocusRequester
-import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
-import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.key.*
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
-import androidx.compose.ui.platform.LocalTextInputService
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.Dp
@@ -98,19 +90,15 @@ fun SearchScreen(
     val keyboardController = LocalSoftwareKeyboardController.current
 
     // Internal Requesters
-    val searchInputFocusRequester = remember { FocusRequester() }
     val recentSearchesEntryRequester = remember { FocusRequester() }
-
-    // Track if we're actively using system keyboard
-    var keepFocused by remember { mutableStateOf(false) }
 
     val isTopNav = currentProfile?.navPosition == "top"
 
-    // Whether focus is in the results pane (right of the keyboard) — TV layout only.
+    // Whether focus is in the results pane (below the search field) — TV layout only.
     var isResultsFocused by remember { mutableStateOf(false) }
 
-    // Whether focus is on the on-screen keyboard — TV layout only.
-    var isKeyboardFocused by remember { mutableStateOf(false) }
+    // Whether focus is on the search field — TV layout only.
+    var isFieldFocused by remember { mutableStateOf(false) }
 
     // The results pane (recent searches or results), entered as a group.
     val resultsPaneRequester = remember { FocusRequester() }
@@ -139,40 +127,23 @@ fun SearchScreen(
         if (state.results.isNotEmpty()) runCatching { resultsPaneRequester.requestFocus() }
     }
 
-    // BACK: Search is a main screen, so Back first unwinds the search itself — dismiss the
-    // system keyboard, leave the results for the keyboard, leave the keyboard for the rail.
-    // Once focus is on the rail, this handler stands down and the main-root Back
-    // (MainRootBackHandler) opens the menu.
-    BackHandler(enabled = keepFocused || isResultsFocused || isKeyboardFocused) {
-        when {
-            keepFocused -> {
-                keepFocused = false
-                try { keyboardController?.hide() } catch (_: Exception) { }
-                runCatching { entryRequester.requestFocus() }
-            }
-            isResultsFocused -> runCatching { entryRequester.requestFocus() }
-            else -> goToRail()
-        }
+    // BACK: Search is a main screen, so Back first unwinds the search itself — leave the results
+    // for the field, leave the field for the rail. (While the system keyboard is up, Back closes
+    // it first and never reaches this handler.) Once focus is on the rail, this handler stands
+    // down and the main-root Back (MainRootBackHandler) opens the menu.
+    BackHandler(enabled = isResultsFocused || isFieldFocused) {
+        if (isResultsFocused) runCatching { entryRequester.requestFocus() } else goToRail()
     }
 
     // Back from a Details page or the grid lands on the card that opened it; a fresh
-    // Search starts on the keyboard.
+    // Search starts on the field.
     RestoreFocusOnResume(
         memory = focusMemory,
         fallback = entryRequester,
         enabled = !state.isLoading,
-        // Posters are keyed by id: a result that is gone has no neighbour, so the keyboard.
+        // Posters are keyed by id: a result that is gone has no neighbour, so the field.
         neighbour = { null }
     )
-
-    // Keep focus on the field while the system keyboard is up (typing). D-pad navigation
-    // out of the field clears keepFocused, which ends this loop.
-    LaunchedEffect(keepFocused) {
-        while (keepFocused) {
-            delay(100)
-            runCatching { searchInputFocusRequester.requestFocus() }
-        }
-    }
 
     val isTv = rememberIsTvDevice()
     val topPadding = if (isTopNav) 48.dp else 0.dp
@@ -200,52 +171,6 @@ fun SearchScreen(
                 .padding(start = startPadding, end = 50.dp, bottom = 0.dp),
             horizontalArrangement = Arrangement.spacedBy(40.dp)
         ) {
-
-            // --- LEFT PANE: KEYBOARD ---
-            Column(
-                modifier = Modifier
-                    .width(240.dp)
-                    .fillMaxHeight()
-                    .padding(top = 20.dp + topPadding),
-                verticalArrangement = Arrangement.Top
-            ) {
-                TvKeyboard(
-                    onVoiceSearch = rememberVoiceSearchLauncher { spoken ->
-                        viewModel.onQueryChange(spoken)
-                        keepFocused = false
-                    },
-                    onKeyPress = { char ->
-                        viewModel.appendCharacter(char)
-                        keepFocused = false
-                    },
-                    onBackspace = {
-                        viewModel.removeCharacter()
-                        keepFocused = false
-                    },
-                    onSpace = {
-                        viewModel.appendCharacter(" ")
-                        keepFocused = false
-                    },
-                    onOpenSystemKeyboard = {
-                        keepFocused = true
-                        runCatching { searchInputFocusRequester.requestFocus() }
-                        try { keyboardController?.show() } catch (_: Exception) { }
-                    },
-                    onSearch = {
-                        keepFocused = false
-                        if (state.query.isBlank()) {
-                            if (state.recentSearches.isNotEmpty()) enterContent()
-                        } else {
-                            awaitedQuery = state.query
-                            viewModel.searchNow()
-                        }
-                    },
-                    entryRequester = entryRequester,
-                    onGoToRail = ::goToRail,
-                    onEnterContent = ::enterContent,
-                    onFocusWithinChanged = { isKeyboardFocused = it }
-                )
-            }
 
             // --- RIGHT PANE: RESULTS ---
             val searchBarHeight = 48.dp
@@ -283,7 +208,7 @@ fun SearchScreen(
                             queries = state.recentSearches,
                             onSelect = { viewModel.selectRecentSearch(it) },
                             entryRequester = recentSearchesEntryRequester,
-                            keyboardRequester = entryRequester,
+                            onLeft = ::goToRail,
                             headerHeight = searchBarHeight,
                             modifier = Modifier.fillMaxSize()
                         )
@@ -316,8 +241,12 @@ fun SearchScreen(
                                     modifier = Modifier.fillMaxWidth().padding(top = if (isTopNav) 6.dp else 2.dp),
                                     horizontalArrangement = Arrangement.spacedBy(16.dp)
                                 ) {
+                                    // Up from the first row goes to the search field.
                                     val blockUp = Modifier.onPreviewKeyEvent { event ->
-                                        event.type == KeyEventType.KeyDown && event.key == Key.DirectionUp
+                                        if (event.type == KeyEventType.KeyDown && event.key == Key.DirectionUp) {
+                                            runCatching { entryRequester.requestFocus() }
+                                            true
+                                        } else false
                                     }
                                     val moviePreview = state.movies.take(PREVIEW_COUNT)
                                     moviePreview.forEach { movie ->
@@ -448,73 +377,79 @@ fun SearchScreen(
                         )
                         Spacer(modifier = Modifier.width(16.dp))
 
-                        // Suppress automatic IME connection — Android TV may not have
-                        // a system keyboard, which can crash the app. The custom
-                        // on-screen keyboard handles input; the system keyboard is
-                        // only shown explicitly via the keyboard button.
-                        @Suppress("DEPRECATION") // its replacement can't simply withhold the IME
-                        CompositionLocalProvider(LocalTextInputService provides null) {
-                            BasicTextField(
-                                value = state.query,
-                                onValueChange = { viewModel.onQueryChange(it) },
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .focusProperties { canFocus = keepFocused }
-                                    .focusRequester(searchInputFocusRequester)
-                                    .onFocusChanged { if (!it.isFocused) keepFocused = false }
-                                    .onPreviewKeyEvent {
-                                        if (it.type == KeyEventType.KeyDown) {
-                                            when (it.key) {
-                                                Key.DirectionLeft -> {
-                                                    keepFocused = false
-                                                    runCatching { entryRequester.requestFocus() }
-                                                    true
-                                                }
-                                                Key.DirectionUp -> {
-                                                    if (isTopNav) {
-                                                        keepFocused = false
-                                                        runCatching { drawerRequester.requestFocus() }
-                                                    }
-                                                    true
-                                                }
-                                                // The user is navigating away, not typing:
-                                                // stop pulling focus back to the field.
-                                                Key.DirectionDown, Key.DirectionRight -> {
-                                                    keepFocused = false
-                                                    false
-                                                }
-                                                else -> false
-                                            }
-                                        } else false
-                                    },
-                                textStyle = MaterialTheme.typography.headlineMedium.copy(
-                                    color = MaterialTheme.colorScheme.onBackground,
-                                    fontWeight = FontWeight.Normal
-                                ),
-                                cursorBrush = SolidColor(MaterialTheme.colorScheme.onBackground),
-                                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                                keyboardActions = KeyboardActions(
-                                    onSearch = {
-                                        keepFocused = false
-                                        keyboardController?.hide()
-                                    }
-                                ),
-                                decorationBox = { innerTextField ->
-                                    Box(contentAlignment = Alignment.CenterStart) {
-                                        if (state.query.isEmpty()) {
-                                            Text(
-                                                text = "Type to search...",
-                                                style = MaterialTheme.typography.headlineMedium.copy(
-                                                    fontSize = 20.sp,
-                                                    fontWeight = FontWeight.Normal
-                                                ),
-                                                color = MaterialTheme.colorScheme.onBackground.copy(alpha = 0.5f)
-                                            )
+                        val voiceSearch = rememberVoiceSearchLauncher { spoken ->
+                            keyboardController?.hide()
+                            viewModel.onQueryChange(spoken)
+                            awaitedQuery = spoken
+                            viewModel.searchNow()
+                        }
+                        // The system keyboard, as everywhere else in the app: OK on the field
+                        // brings it up, Search on it runs the query.
+                        BasicTextField(
+                            value = state.query,
+                            onValueChange = { viewModel.onQueryChange(it) },
+                            singleLine = true,
+                            modifier = Modifier
+                                .weight(1f)
+                                .focusRequester(entryRequester)
+                                .onFocusChanged { isFieldFocused = it.isFocused }
+                                .onPreviewKeyEvent { event ->
+                                    if (event.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+                                    when (event.key) {
+                                        Key.DirectionCenter, Key.Enter, Key.NumPadEnter -> {
+                                            try { keyboardController?.show() } catch (_: Exception) { }
+                                            true
                                         }
-                                        innerTextField()
+                                        Key.DirectionLeft -> { goToRail(); true }
+                                        Key.DirectionUp -> {
+                                            if (isTopNav) runCatching { drawerRequester.requestFocus() }
+                                            true
+                                        }
+                                        Key.DirectionDown -> { enterContent(); true }
+                                        else -> false
+                                    }
+                                },
+                            textStyle = MaterialTheme.typography.headlineMedium.copy(
+                                color = MaterialTheme.colorScheme.onBackground,
+                                fontWeight = FontWeight.Normal
+                            ),
+                            cursorBrush = SolidColor(MaterialTheme.colorScheme.onBackground),
+                            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                            keyboardActions = KeyboardActions(
+                                onSearch = {
+                                    keyboardController?.hide()
+                                    if (state.query.isBlank()) {
+                                        if (state.recentSearches.isNotEmpty()) enterContent()
+                                    } else {
+                                        awaitedQuery = state.query
+                                        viewModel.searchNow()
                                     }
                                 }
-                            )
+                            ),
+                            decorationBox = { innerTextField ->
+                                Box(contentAlignment = Alignment.CenterStart) {
+                                    if (state.query.isEmpty()) {
+                                        Text(
+                                            text = "Type to search...",
+                                            style = MaterialTheme.typography.headlineMedium.copy(
+                                                fontSize = 20.sp,
+                                                fontWeight = FontWeight.Normal
+                                            ),
+                                            color = MaterialTheme.colorScheme.onBackground.copy(alpha = 0.5f)
+                                        )
+                                    }
+                                    innerTextField()
+                                }
+                            }
+                        )
+                        if (voiceSearch != null) {
+                            IconButton(onClick = voiceSearch) {
+                                Icon(
+                                    Icons.Default.Mic,
+                                    contentDescription = "Voice search",
+                                    tint = MaterialTheme.colorScheme.onBackground
+                                )
+                            }
                         }
                     }
                 }
@@ -683,7 +618,7 @@ private fun RecentSearchesList(
     modifier: Modifier = Modifier,
     headerHeight: Dp = 0.dp,
     entryRequester: FocusRequester? = null,
-    keyboardRequester: FocusRequester? = null
+    onLeft: (() -> Unit)? = null
 ) {
     LazyColumn(
         modifier = modifier,
@@ -699,10 +634,10 @@ private fun RecentSearchesList(
             )
         }
         itemsIndexed(queries, key = { _, query -> query }) { index, query ->
-            val leftInterceptor = if (keyboardRequester != null) {
+            val leftInterceptor = if (onLeft != null) {
                 Modifier.onPreviewKeyEvent { event ->
                     if (event.type == KeyEventType.KeyDown && event.key == Key.DirectionLeft) {
-                        runCatching { keyboardRequester.requestFocus() }
+                        onLeft()
                         true
                     } else false
                 }
@@ -756,212 +691,6 @@ private fun RecentSearchRow(
                 style = MaterialTheme.typography.bodyLarge,
                 color = if (isFocused) MaterialTheme.colorScheme.onBackground else MaterialTheme.colorScheme.onBackground.copy(0.8f)
             )
-        }
-    }
-}
-
-/** One key on the TV keyboard: what it shows and what pressing it does. */
-private class KeySpec(
-    val text: String? = null,
-    val icon: ImageVector? = null,
-    val label: String? = null,
-    val onClick: () -> Unit
-)
-
-/**
- * The TV keyboard: the voice key on top, six rows of letters and digits, a row of Space,
- * backspace and the system keyboard, then Search.
- *
- * D-pad rules live in [KeyGrid] and [HoldGesture]:
- * - Left/Right step along a row. At a row's end a tap wraps to the other end, and holding for
- *   [SEARCH_LONG_PRESS_MS] leaves the keyboard: Left to the rail ([onGoToRail]), Right to the
- *   recent searches or results ([onEnterContent]).
- * - Up/Down move between rows and wrap top to bottom and back; holding does nothing more.
- *
- * Focus entering the keyboard through [entryRequester] (or by moving into it) lands on the key
- * that last held it. [onFocusWithinChanged] reports whether any key holds focus.
- */
-@OptIn(androidx.compose.ui.ExperimentalComposeUiApi::class)
-@Composable
-fun TvKeyboard(
-    onKeyPress: (String) -> Unit,
-    onBackspace: () -> Unit,
-    onSpace: () -> Unit,
-    onOpenSystemKeyboard: () -> Unit,
-    onSearch: () -> Unit,
-    // Null when the device has no speech recognizer: the key is not shown.
-    onVoiceSearch: (() -> Unit)? = null,
-    entryRequester: FocusRequester,
-    onGoToRail: () -> Unit,
-    onEnterContent: () -> Unit,
-    onFocusWithinChanged: (Boolean) -> Unit = {}
-) {
-    val letters = remember {
-        listOf(
-            "a", "b", "c", "d", "e", "f",
-            "g", "h", "i", "j", "k", "l",
-            "m", "n", "o", "p", "q", "r",
-            "s", "t", "u", "v", "w", "x",
-            "y", "z", "1", "2", "3", "4",
-            "5", "6", "7", "8", "9", "0"
-        )
-    }
-    val hasVoice = onVoiceSearch != null
-    val grid = remember(hasVoice) {
-        KeyGrid(
-            buildList {
-                if (hasVoice) add(listOf(KEYBOARD_COLUMNS))
-                repeat(letters.size / KEYBOARD_COLUMNS) { add(List(KEYBOARD_COLUMNS) { 1 }) }
-                add(listOf(2, 2, 2))
-                add(listOf(KEYBOARD_COLUMNS))
-            }
-        )
-    }
-    val specs = buildList {
-        if (onVoiceSearch != null) add(KeySpec(icon = Icons.Default.Mic, label = "Voice", onClick = onVoiceSearch))
-        letters.forEach { letter -> add(KeySpec(text = letter, onClick = { onKeyPress(letter) })) }
-        add(KeySpec(icon = Icons.Default.SpaceBar, label = "Space", onClick = onSpace))
-        add(KeySpec(icon = Icons.AutoMirrored.Filled.Backspace, label = "Back", onClick = onBackspace))
-        add(KeySpec(icon = Icons.Default.Keyboard, label = "Keyboard", onClick = onOpenSystemKeyboard))
-        add(KeySpec(icon = Icons.Default.Search, label = "Search", onClick = onSearch))
-    }
-    val requesters = remember(grid) { List(grid.slots.size) { FocusRequester() } }
-
-    // MEMORY STATE: the key that last held focus (entry lands there), and the column Up/Down
-    // keep as they cross the full-width and wide keys. Starts on "a", not the voice key.
-    var lastFocusedId by remember(grid) { mutableIntStateOf(if (hasVoice) 1 else 0) }
-    var anchorCol by remember(grid) { mutableIntStateOf(0) }
-    fun focusKey(slot: KeySlot) {
-        runCatching { requesters[slot.id].requestFocus() }
-    }
-
-    val gap = 4.dp
-    BoxWithConstraints(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(top = 11.dp, start = 6.dp, end = 6.dp, bottom = 10.dp)
-            .onFocusChanged { onFocusWithinChanged(it.hasFocus) }
-            .focusRequester(entryRequester)
-            .focusProperties { enter = { requesters[lastFocusedId] } }
-            .focusGroup()
-    ) {
-        val columnWidth = (maxWidth - gap * (KEYBOARD_COLUMNS - 1)) / KEYBOARD_COLUMNS
-        Column(verticalArrangement = Arrangement.spacedBy(gap)) {
-            grid.rows.forEach { row ->
-                Row(horizontalArrangement = Arrangement.spacedBy(gap)) {
-                    row.forEach { slot ->
-                        val spec = specs[slot.id]
-                        val leftHold = remember { HoldGesture() }
-                        val rightHold = remember { HoldGesture() }
-                        Box(modifier = Modifier.width(columnWidth * slot.span + gap * (slot.span - 1))) {
-                            KeyButton(
-                                text = spec.text,
-                                icon = spec.icon,
-                                label = spec.label,
-                                onClick = spec.onClick,
-                                modifier = Modifier
-                                    .focusRequester(requesters[slot.id])
-                                    .onFocusChanged {
-                                        if (it.isFocused) {
-                                            lastFocusedId = slot.id
-                                            if (slot.span == 1) anchorCol = slot.startCol
-                                        }
-                                    }
-                                    .onPreviewKeyEvent { event ->
-                                        val native = event.nativeKeyEvent
-                                        when (event.key) {
-                                            Key.DirectionLeft, Key.DirectionRight -> {
-                                                val toLeft = event.key == Key.DirectionLeft
-                                                val neighbour = if (toLeft) grid.left(slot) else grid.right(slot)
-                                                if (neighbour != null) {
-                                                    if (event.type == KeyEventType.KeyDown) {
-                                                        anchorCol = neighbour.startCol
-                                                        focusKey(neighbour)
-                                                    }
-                                                } else {
-                                                    // A row's end: tap wraps round, a long hold leaves.
-                                                    val hold = if (toLeft) leftHold else rightHold
-                                                    when (event.type) {
-                                                        KeyEventType.KeyDown ->
-                                                            if (hold.down(native.downTime, native.eventTime, native.repeatCount) == HoldResult.LONG) {
-                                                                if (toLeft) onGoToRail() else onEnterContent()
-                                                            }
-                                                        KeyEventType.KeyUp ->
-                                                            if (hold.up(native.downTime) == HoldResult.TAP) {
-                                                                val across = if (toLeft) grid.wrapLeft(slot) else grid.wrapRight(slot)
-                                                                anchorCol = across.startCol
-                                                                focusKey(across)
-                                                            }
-                                                        else -> Unit
-                                                    }
-                                                }
-                                                true
-                                            }
-                                            Key.DirectionUp, Key.DirectionDown -> {
-                                                if (event.type == KeyEventType.KeyDown) {
-                                                    focusKey(
-                                                        if (event.key == Key.DirectionUp) grid.up(slot, anchorCol)
-                                                        else grid.down(slot, anchorCol)
-                                                    )
-                                                }
-                                                true
-                                            }
-                                            else -> false
-                                        }
-                                    }
-                            )
-                        }
-                    }
-                }
-            }
-        }
-    }
-}
-
-@OptIn(ExperimentalTvMaterial3Api::class)
-@Composable
-fun KeyButton(
-    text: String? = null,
-    icon: ImageVector? = null,
-    label: String? = null,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier
-) {
-    val interactionSource = remember { MutableInteractionSource() }
-    val isFocused by interactionSource.collectIsFocusedAsState()
-
-    val dynamicContentColor = if (isFocused) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onBackground
-
-    Surface(
-        onClick = onClick,
-        interactionSource = interactionSource,
-        modifier = modifier.height(35.dp).fillMaxWidth().touchClick(onClick = onClick),
-        shape = ClickableSurfaceDefaults.shape(RoundedCornerShape(4.dp)),
-        colors = ClickableSurfaceDefaults.colors(
-            containerColor = MaterialTheme.colorScheme.onBackground.copy(0.1f),
-            focusedContainerColor = MaterialTheme.colorScheme.primary,
-        ),
-        scale = ClickableSurfaceDefaults.scale(focusedScale = 1.1f)
-    ) {
-        Box(
-            modifier = Modifier.fillMaxSize(),
-            contentAlignment = Alignment.Center
-        ) {
-            if (text != null) {
-                Text(
-                    text = text.uppercase(),
-                    fontWeight = FontWeight.Medium,
-                    fontSize = 14.sp,
-                    color = dynamicContentColor
-                )
-            } else if (icon != null) {
-                Icon(
-                    imageVector = icon,
-                    contentDescription = label,
-                    modifier = Modifier.size(18.dp),
-                    tint = dynamicContentColor
-                )
-            }
         }
     }
 }

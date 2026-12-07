@@ -188,6 +188,17 @@ class HomeViewModel @Inject constructor(
     fun setRowSortOrder(rowId: String, order: ScreenGenreRows.TitleOrder) =
         _rowSortOrders.update { it + (rowId to order) }
 
+    private val _hideWatchedRows = MutableStateFlow<Map<String, Boolean>>(emptyMap())
+
+    /**
+     * Rows whose Hide Watched toggle the viewer set, by row id. A row with no entry follows its
+     * tab's default (hidden on Home, shown on Movies and Series). Kept for the session.
+     */
+    val hideWatchedRows: StateFlow<Map<String, Boolean>> = _hideWatchedRows
+
+    fun setRowHideWatched(rowId: String, hide: Boolean) =
+        _hideWatchedRows.update { it + (rowId to hide) }
+
     /**
      * Resolve an autoplay trailer independently of the user's addon selection:
      * configured trailer addon first, TMDB when a key is available, then public
@@ -492,13 +503,13 @@ class HomeViewModel @Inject constructor(
             // Rows exist only once the tab is loaded, so this is not the main-thread work it
             // replaces: it is a single pass on entering a tab that already has its rows.
             MutableStateFlow(
-                if (current.loadedScreen == screen) deriver.derive(current, _rowSortOrders.value) else current
+                if (current.loadedScreen == screen) deriver.derive(current, _rowSortOrders.value, _hideWatchedRows.value) else current
             )
         }
         displayKey = key
         displayOut = out
         displayJob = viewModelScope.launch {
-            displayStates(_state, _rowSortOrders, deriver).collect { out.value = it }
+            displayStates(_state, _rowSortOrders, deriver, hideWatchedOverrides = _hideWatchedRows).collect { out.value = it }
         }
         return out
     }

@@ -13,6 +13,21 @@ import org.junit.Test
 class WebPageVideoResolverTest {
     private val page = "https://site.example/watch/42"
 
+    @Test fun aStreamRequestIsSniffedButAnAdvertOrThumbnailIsNot() {
+        assertTrue(isSniffableVideoUrl("https://cdn.example/hls/master.m3u8?token=1"))
+        assertTrue(isSniffableVideoUrl("https://cdn.example/v/42.mp4"))
+        assertFalse(isSniffableVideoUrl("https://cdn.example/v/42-preview.mp4"))
+        assertFalse(isSniffableVideoUrl("https://ads.example/ad/spot.mp4"))
+        assertFalse(isSniffableVideoUrl("https://cdn.example/seg/00001.ts"))
+        assertFalse(isSniffableVideoUrl("blob:https://site.example/1234"))
+        assertFalse(isSniffableVideoUrl("https://site.example/watch/42"))
+    }
+
+    @Test fun theNudgeScriptPlaysVideosAndReturnsTheirAddress() {
+        assertTrue(NUDGE_SCRIPT.contains("v.play()"))
+        assertTrue(NUDGE_SCRIPT.contains("currentSrc"))
+    }
+
     @Test fun aMetaTagThatNamesTheVideoIsFound() {
         val html = """<head><meta property="og:video" content="https://cdn.example/v/42.mp4"></head>"""
         assertEquals(listOf("https://cdn.example/v/42.mp4"), findVideoCandidates(html, page))
@@ -65,7 +80,11 @@ class WebPageVideoResolverTest {
         assertFalse(isYouTubeAddress("https://notyoutube.example/watch"))
     }
 
-    private val resolver = WebPageVideoResolver(OkHttpClient(), mockk<YouTubeExtractor>(relaxed = true))
+    private val resolver = WebPageVideoResolver(
+        OkHttpClient(),
+        mockk<YouTubeExtractor>(relaxed = true),
+        mockk<WebViewVideoSniffer>(relaxed = true)
+    )
 
     @Test fun thePageIsFetchedAndTheVideoComesBackWithTheRefererItNeeds() = runBlocking {
         val result = resolver.resolveFrom(page, emptyMap(), 1) { url, _ ->

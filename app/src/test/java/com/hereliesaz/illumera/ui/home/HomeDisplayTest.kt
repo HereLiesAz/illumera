@@ -75,6 +75,30 @@ class HomeDisplayTest {
     }
 
     @Test
+    fun `a home row the viewer shows watched titles on keeps them`() {
+        val state = stateOf(homeRow("r", "Trending", a, b, c), watched = setOf("b"))
+        val shown = deriver().derive(state, emptyMap(), mapOf("r" to false))
+        assertEquals(listOf("a", "b", "c"), ids(shown.rows.single()))
+        assertEquals(listOf("a", "b", "c"), ids(shown.mixedRows.single() as CategoryRow))
+    }
+
+    @Test
+    fun `a movies row the viewer hides watched titles on drops them`() {
+        val state = stateOf(homeRow("r", "Action", a, b, c), watched = setOf("b"))
+        val shown = deriver(DashboardTab.MOVIES).derive(state, emptyMap(), mapOf("r" to true))
+        assertEquals(listOf("a", "c"), ids(shown.rows.single()))
+        assertEquals(listOf("a", "c"), ids(shown.mixedRows.single() as CategoryRow))
+    }
+
+    @Test
+    fun `hide watched is chosen per row`() {
+        val state = stateOf(homeRow("r1", "One", a, b), homeRow("r2", "Two", a, b), watched = setOf("b"))
+        val shown = deriver().derive(state, emptyMap(), mapOf("r2" to false))
+        assertEquals(listOf("a"), ids(shown.rows[0]))
+        assertEquals(listOf("a", "b"), ids(shown.rows[1]))
+    }
+
+    @Test
     fun `personal rows follow the catalog rows on home only`() {
         val personal = CategoryRow("personal:x", "More like X", order = 0, items = listOf(a))
         val state = stateOf(homeRow("r", "Trending", b)).copy(personalRows = listOf(personal))

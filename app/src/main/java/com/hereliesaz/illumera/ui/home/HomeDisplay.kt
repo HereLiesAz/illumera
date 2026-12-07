@@ -10,52 +10,63 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.flowOn
 
 /**
  * Per-tab presentation of [HomeViewModel.HomeState]: profile genre ordering on Movies/Series,
- * watched titles hidden on Home, "Don't like" titles hidden everywhere, personal rows on Home and
+ * watched titles hidden per row (Home's rows by default), "Don't like" titles hidden everywhere, personal rows on Home and
  * the sort chosen on streaming-service rows. It is derived in the ViewModel (see
  * [HomeDisplayDeriver] and [displayStates]) so Compose only collects ready lists.
  */
 
 /**
  * Movies/Series: each row's titles in the order chosen for its genre ([titleOrderFor], by row
- * title). Home: watched titles removed from the catalog rows and the hero.
+ * title). Watched titles are removed from each row that hides them ([hideWatchedFor]: Home's
+ * rows by default, Movies and Series only when the viewer asks) and, on Home, from the hero.
  */
 internal fun displayStateFor(
     tab: DashboardTab,
     state: HomeViewModel.HomeState,
-    titleOrderFor: ((rowTitle: String) -> TitleOrder)?
-): HomeViewModel.HomeState =
-    if (tab != DashboardTab.HOME) {
-        if (titleOrderFor == null) state else state.copy(
-            rows = state.rows.map { row ->
-                row.copy(items = ScreenGenreRows.sortTitles(row.items, titleOrderFor(row.title)))
-            },
-            mixedRows = state.mixedRows.map { row ->
-                if (row is CategoryRow) row.copy(
-                    items = ScreenGenreRows.sortTitles(row.items, titleOrderFor(row.title))
-                ) else row
-            }
-        )
-    } else {
-        // Home-only rule: once a movie or any episode of a series is watched,
-        // remove that title from Home catalog/hero lists immediately. The
-        // Continue Watching data remains untouched and manages itself from history.
-        val hiddenIds = state.watchedIds
-        if (hiddenIds.isEmpty()) {
-            state
-        } else {
-            state.copy(
-                rows = state.rows.map { row -> row.copy(items = row.items.filterNot { it.id in hiddenIds }) },
-                mixedRows = state.mixedRows.map { row ->
-                    if (row is CategoryRow) row.copy(items = row.items.filterNot { it.id in hiddenIds }) else row
-                },
-                heroRow = state.heroRow?.let { row -> row.copy(items = row.items.filterNot { it.id in hiddenIds }) }
-            )
+    titleOrderFor: ((rowTitle: String) -> TitleOrder)?,
+    hideWatchedOverrides: Map<String, Boolean> = emptyMap()
+): HomeViewModel.HomeState {
+    val ordered = if (tab == DashboardTab.HOME || titleOrderFor == null) state else state.copy(
+        rows = state.rows.map { row ->
+            row.copy(items = ScreenGenreRows.sortTitles(row.items, titleOrderFor(row.title)))
+        },
+        mixedRows = state.mixedRows.map { row ->
+            if (row is CategoryRow) row.copy(
+                items = ScreenGenreRows.sortTitles(row.items, titleOrderFor(row.title))
+            ) else row
         }
-    }
+    )
+    val watched = state.watchedIds
+    if (watched.isEmpty()) return ordered
+    // Once a movie or any episode of a series is watched, a row that hides watched titles drops
+    // it at once. Home rows hide them unless the viewer turned that off for the row; Movies and
+    // Series show them unless the viewer turned it on. Continue Watching manages itself from
+    // history, and the hero follows Home's rule.
+    fun hides(rowId: String): Boolean = hideWatchedFor(tab, rowId, hideWatchedOverrides)
+    return ordered.copy(
+        rows = ordered.rows.map { row ->
+            if (!hides(row.configId)) row
+            else row.copy(items = row.items.filterNot { it.id in watched })
+        },
+        mixedRows = ordered.mixedRows.map { row ->
+            if (row is CategoryRow && hides(row.id))
+                row.copy(items = row.items.filterNot { it.id in watched })
+            else row
+        },
+        heroRow = if (tab == DashboardTab.HOME) {
+            ordered.heroRow?.let { row -> row.copy(items = row.items.filterNot { it.id in watched }) }
+        } else ordered.heroRow
+    )
+}
+
+/** Whether the row [rowId] on [tab] hides watched titles: the viewer's choice, else the tab's default. */
+internal fun hideWatchedFor(tab: DashboardTab, rowId: String, overrides: Map<String, Boolean>): Boolean =
+    overrides[rowId] ?: (tab == DashboardTab.HOME)
 
 /** Home gets the personal rows; they sit after every catalog row (see visibleMixedRows). */
 internal fun withPersonalRows(tab: DashboardTab, state: HomeViewModel.HomeState): HomeViewModel.HomeState =
@@ -101,6 +112,7 @@ internal class HomeDisplayDeriver(
         val dislikedIds: Set<String>,
         val personalRows: List<CategoryRow>,
         val rowSortOrders: Map<String, TitleOrder>,
+        val hideWatchedOverrides: Map<String, Boolean>,
         val genreOrders: Map<String, TitleOrder>
     )
 
@@ -119,7 +131,8 @@ internal class HomeDisplayDeriver(
 
     fun derive(
         state: HomeViewModel.HomeState,
-        rowSortOrders: Map<String, TitleOrder>
+        rowSortOrders: Map<String, TitleOrder>,
+        hideWatchedOverrides: Map<String, Boolean> = emptyMap()
     ): HomeViewModel.HomeState {
         val genreOrders: Map<String, TitleOrder> =
             if (tab == DashboardTab.HOME || profileId == null) emptyMap()
@@ -137,6 +150,7 @@ internal class HomeDisplayDeriver(
             dislikedIds = state.dislikedIds,
             personalRows = state.personalRows,
             rowSortOrders = rowSortOrders,
+            hideWatchedOverrides = hideWatchedOverrides,
             genreOrders = genreOrders
         )
         val cached = lastRows
@@ -147,7 +161,8 @@ internal class HomeDisplayDeriver(
                     tab,
                     withoutDisliked(withPersonalRows(tab, state)),
                     if (tab == DashboardTab.HOME || profileId == null) null
-                    else { title -> genreOrders[title] ?: TitleOrder.CATALOG }
+                    else { title -> genreOrders[title] ?: TitleOrder.CATALOG },
+                    hideWatchedOverrides
                 ),
                 rowSortOrders
             )
@@ -170,8 +185,11 @@ internal fun displayStates(
     state: Flow<HomeViewModel.HomeState>,
     rowSortOrders: Flow<Map<String, TitleOrder>>,
     deriver: HomeDisplayDeriver,
-    dispatcher: CoroutineDispatcher = Dispatchers.Default
+    dispatcher: CoroutineDispatcher = Dispatchers.Default,
+    hideWatchedOverrides: Flow<Map<String, Boolean>> = flowOf(emptyMap())
 ): Flow<HomeViewModel.HomeState> =
-    combine(state, rowSortOrders) { current, orders -> deriver.derive(current, orders) }
+    combine(state, rowSortOrders, hideWatchedOverrides) { current, orders, hidden ->
+        deriver.derive(current, orders, hidden)
+    }
         .distinctUntilChanged()
         .flowOn(dispatcher)

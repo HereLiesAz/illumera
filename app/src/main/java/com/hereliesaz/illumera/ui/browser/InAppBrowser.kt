@@ -35,7 +35,9 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusDirection
 import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
@@ -46,6 +48,7 @@ import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -59,8 +62,10 @@ import kotlinx.coroutines.launch
  *
  * A TV remote has no touch, so the D-pad drives a pointer: the arrows move it, OK clicks, and
  * pushing past the top or bottom edge scrolls the page (or, at the very top, reaches the
- * toolbar). Clicking a text field brings up the system keyboard; Back closes it, then goes back
- * a page, then closes the browser.
+ * toolbar). A long press of OK swaps that for element selection ([BrowseMode.ELEMENTS]): the
+ * arrows hop between the page's links, buttons and fields and OK activates the outlined one;
+ * a long press again returns to the pointer. Clicking a text field brings up the system
+ * keyboard; Back closes it, then goes back a page, then closes the browser.
  *
  * Addon install links (`stremio://...`, or a manifest address) are not loaded: they go to
  * [onAddonLink] and the browser closes, so a configuration page can finish by installing.
@@ -88,8 +93,25 @@ fun InAppBrowser(
     var cursor by remember { mutableStateOf(Offset(200f, 200f)) }
     var surface by remember { mutableStateOf(androidx.compose.ui.unit.IntSize.Zero) }
     val surfaceFocus = remember { FocusRequester() }
+    val focusManager = LocalFocusManager.current
+    var mode by remember { mutableStateOf(BrowseMode.POINTER) }
+    val centerHold = remember { CenterHold() }
+    // The toolbar owns focus while the viewer is on it; otherwise the surface must.
+    var toolbarFocused by remember { mutableStateOf(false) }
 
-    LaunchedEffect(Unit) { runCatching { surfaceFocus.requestFocus() } }
+    // Focus is the pointer's lifeline: without it the arrows go nowhere. Take it back whenever
+    // nothing else is entitled to it (a page load, a field closing, the page grabbing it).
+    fun reclaimFocus() {
+        if (!typing && !toolbarFocused) runCatching { surfaceFocus.requestFocus() }
+    }
+
+    LaunchedEffect(Unit) {
+        // The surface may not be attached on the first pass; keep asking until it takes.
+        repeat(10) {
+            if (runCatching { surfaceFocus.requestFocus() }.getOrDefault(false)) return@LaunchedEffect
+            delay(100)
+        }
+    }
     DisposableEffect(Unit) {
         onDispose {
             web?.apply { stopLoading(); destroy() }
@@ -102,6 +124,9 @@ fun InAppBrowser(
         web?.let {
             context.getSystemService(InputMethodManager::class.java)?.hideSoftInputFromWindow(it.windowToken, 0)
             it.isFocusableInTouchMode = false
+            // Setting touch-mode focus made the view focusable outright; leave it that way and
+            // it takes the arrow keys from the pointer for good.
+            it.isFocusable = false
             it.clearFocus()
         }
         runCatching { surfaceFocus.requestFocus() }
@@ -114,6 +139,13 @@ fun InAppBrowser(
             page != null && page.canGoBack() -> page.goBack()
             else -> latestOnClose()
         }
+    }
+
+    fun startTyping(page: WebView) {
+        typing = true
+        page.isFocusableInTouchMode = true
+        page.requestFocus()
+        context.getSystemService(InputMethodManager::class.java)?.showSoftInput(page, 0)
     }
 
     fun click() {
@@ -131,12 +163,44 @@ fun InAppBrowser(
                 "(function(){var a=document.activeElement;return !!a&&(a.isContentEditable||" +
                     "/^(INPUT|TEXTAREA|SELECT)\$/.test(a.tagName))})()"
             ) { editable ->
-                if (editable == "true") {
-                    typing = true
-                    page.isFocusableInTouchMode = true
-                    page.requestFocus()
-                    context.getSystemService(InputMethodManager::class.java)?.showSoftInput(page, 0)
-                }
+                if (editable == "true") startTyping(page)
+            }
+        }
+    }
+
+    // Runs one call of the element-selection script ([ELEMENT_NAV_SCRIPT]); [then] gets its verdict.
+    fun elements(call: String, then: (ElementResult) -> Unit = {}) {
+        val page = web ?: return
+        page.evaluateJavascript("$ELEMENT_NAV_SCRIPT;window.__lumera.$call") { raw ->
+            then(ElementResult.parse(raw))
+        }
+    }
+
+    fun setMode(next: BrowseMode) {
+        if (next == mode) return
+        mode = next
+        if (next == BrowseMode.ELEMENTS) elements("move('down')") else elements("clear()")
+        Toast.makeText(
+            context,
+            if (next == BrowseMode.ELEMENTS) "Selecting page elements" else "Pointer",
+            Toast.LENGTH_SHORT
+        ).show()
+    }
+
+    fun activateElement() = elements("activate()") { result ->
+        if (result == ElementResult.EDIT) web?.let(::startTyping)
+    }
+
+    // An arrow in element mode: on to the next element; at the edge, scroll the page instead
+    // (and past the very top, on to the toolbar).
+    fun moveElement(direction: String, step: Float) {
+        val page = web ?: return
+        elements("move('$direction')") { result ->
+            if (result != ElementResult.EDGE) return@elements
+            when {
+                direction == "down" -> page.scrollBy(0, (step * 3).toInt())
+                direction == "up" && page.canScrollVertically(-1) -> page.scrollBy(0, -(step * 3).toInt())
+                direction == "up" -> focusManager.moveFocus(FocusDirection.Up)
             }
         }
     }
@@ -147,7 +211,8 @@ fun InAppBrowser(
             .background(MaterialTheme.colorScheme.background)
     ) {
         Row(
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)
+                .onFocusChanged { toolbarFocused = it.hasFocus },
             horizontalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(8.dp),
             verticalAlignment = androidx.compose.ui.Alignment.CenterVertically
         ) {
@@ -196,13 +261,35 @@ fun InAppBrowser(
                     if (typing) return@onPreviewKeyEvent false
                     val page = web
                     val key = event.key
-                    val isClick = key == Key.DirectionCenter || key == Key.Enter || key == Key.NumPadEnter
-                    if (isClick) {
-                        if (event.type == KeyEventType.KeyUp) click()
+                    val native = event.nativeKeyEvent
+                    val isCenter = key == Key.DirectionCenter || key == Key.Enter || key == Key.NumPadEnter
+                    if (isCenter) {
+                        // Held long enough, OK swaps the mode; released sooner, it is a click.
+                        val press = when (event.type) {
+                            KeyEventType.KeyDown -> centerHold.down(native.downTime, native.eventTime)
+                            KeyEventType.KeyUp -> centerHold.up(native.downTime, native.eventTime)
+                            else -> CenterPress.NONE
+                        }
+                        when (press) {
+                            CenterPress.LONG -> setMode(mode.toggled())
+                            CenterPress.TAP -> if (mode == BrowseMode.POINTER) click() else activateElement()
+                            CenterPress.NONE -> Unit
+                        }
                         return@onPreviewKeyEvent true
                     }
                     if (event.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
-                    val step = cursorStep(event.nativeKeyEvent.repeatCount)
+                    val step = cursorStep(native.repeatCount)
+                    if (mode == BrowseMode.ELEMENTS) {
+                        val direction = when (key) {
+                            Key.DirectionLeft -> "left"
+                            Key.DirectionRight -> "right"
+                            Key.DirectionUp -> "up"
+                            Key.DirectionDown -> "down"
+                            else -> return@onPreviewKeyEvent false
+                        }
+                        moveElement(direction, step)
+                        return@onPreviewKeyEvent true
+                    }
                     val maxX = (surface.width - 1).coerceAtLeast(0).toFloat()
                     val maxY = (surface.height - 1).coerceAtLeast(0).toFloat()
                     when (key) {
@@ -237,6 +324,8 @@ fun InAppBrowser(
                         webChromeClient = object : WebChromeClient() {
                             override fun onProgressChanged(view: WebView, newProgress: Int) {
                                 progress = newProgress / 100f
+                                // A page that grabbed focus for itself must give it back.
+                                if (view.hasFocus() && !typing) reclaimFocus()
                             }
                             override fun onReceivedTitle(view: WebView, received: String?) {
                                 title = received.orEmpty()
@@ -267,6 +356,11 @@ fun InAppBrowser(
                             }
 
                             override fun onPageFinished(view: WebView, address: String) {
+                                reclaimFocus()
+                                // A new page has no outlined element yet: pick its first.
+                                if (mode == BrowseMode.ELEMENTS) {
+                                    view.evaluateJavascript("$ELEMENT_NAV_SCRIPT;window.__lumera.move('down')", null)
+                                }
                                 pageUrl = address
                                 canGoBack = view.canGoBack()
                                 canGoForward = view.canGoForward()
@@ -277,15 +371,21 @@ fun InAppBrowser(
                     }
                 }
             )
-            Canvas(Modifier.fillMaxSize()) {
-                drawCircle(Color.Black.copy(alpha = 0.55f), radius = 13.dp.toPx(), center = cursor)
-                drawCircle(Color.White, radius = 10.dp.toPx(), center = cursor)
-                drawCircle(Color.Black, radius = 4.dp.toPx(), center = cursor)
+            if (mode == BrowseMode.POINTER) {
+                Canvas(Modifier.fillMaxSize()) {
+                    drawCircle(Color.Black.copy(alpha = 0.55f), radius = 13.dp.toPx(), center = cursor)
+                    drawCircle(Color.White, radius = 10.dp.toPx(), center = cursor)
+                    drawCircle(Color.Black, radius = 4.dp.toPx(), center = cursor)
+                }
             }
         }
         Text(
-            if (typing) "Typing · Back closes the keyboard"
-            else "Arrows move the pointer · OK clicks · Up past the top reaches the toolbar",
+            when {
+                typing -> "Typing · Back closes the keyboard"
+                mode == BrowseMode.ELEMENTS ->
+                    "Arrows select links and buttons · OK opens · Hold OK for the pointer"
+                else -> "Arrows move the pointer · OK clicks · Hold OK to select elements · Up past the top reaches the toolbar"
+            },
             color = MaterialTheme.colorScheme.onBackground.copy(alpha = 0.55f),
             style = MaterialTheme.typography.bodySmall,
             modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp)

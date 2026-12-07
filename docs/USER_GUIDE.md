@@ -13,10 +13,11 @@ illumera is an Android TV streaming app. It finds titles through Stremio-compati
 - **Side menu:** press **Left** at the left edge of any screen to open it. **Right** or **Back** closes it.
 - **Back** steps out of whatever you are in: a panel, a dialog, then the screen.
 - **Long-press** (or hold OK on) a card for its menu: add to the queue, mark watched, and **Love**, **Like** or **Don't like**. Those choices shape the suggestions you see.
-- **Search** takes typed or spoken queries (the *Voice* key under the on-screen keyboard) and remembers recent searches per profile.
+- **Search** takes typed or spoken queries (the mic beside the search field; typing uses the system keyboard) and remembers recent searches per profile.
 
 ## Browsing
 
+- Every row on Home, Movies and Series has a **Hide Watched** eye on its title line (before the thumbs on a personal row). Home rows start with watched titles hidden, Movies and Series rows with them shown; the eye flips it for that row until the app restarts.
 - **Home** has the hero carousel, **Continue watching**, rows from your addons' catalogs and up to two personal rows built from what you watched and rated.
 - **Movies** and **Series** are organised by genre, one row per genre that has something in it.
 - **Hub rows** are your own collections of categories. Create and arrange them from the dashboard editor in Settings.

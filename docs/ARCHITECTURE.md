@@ -559,8 +559,15 @@ source and address:
 - The video plays with the page as `Referer` (and its origin and the User-Agent), which most hosts
   require. The source's address and headers are replaced in the source list, so Retry and later
   switches play the video, not the page.
-- It finds what a page links to. It does not get past a login, captcha, DRM or a player that
-  builds its address from script at run time.
+- A page whose player builds its address from script is handed to `WebViewVideoSniffer`: a hidden
+  `WebView` loads it (browser User-Agent, cookies, pop-ups blocked), a script plays its `<video>`,
+  presses the common big play buttons and age-gate "enter" buttons, and the first stream request
+  (`isSniffableVideoUrl`: HLS, DASH, MP4, WebM; not previews or adverts) is taken, with the page
+  and its cookies as headers. 25 s at most.
+- A source that is only a link (`externalUrl`, no `url`) is tried the same way when it is picked
+  in Details (`onResolveWebLink`): a video found plays in the app, with the headers it needs as
+  the stream's `proxyHeaders`; a page with none (a song list) opens in the browser as before.
+- It finds what a page shows. It does not get past a login, captcha or DRM.
 
 If nothing is found the player moves to the next source (auto-fallback) or shows the error. That
 screen says "This source isn't a video file the player can read. It may be a web page." with the
@@ -596,6 +603,15 @@ install confirmation.
   pushing past the bottom edge scrolls the page, and Up past the top reaches the toolbar (Back,
   Forward, Reload, Close). Clicking a text field gives the page focus so the system keyboard types
   into it. Back closes the keyboard, then goes back a page, then closes the browser.
+- **Hold OK** (`CENTER_LONG_PRESS_MS`, 600 ms; `CenterHold` tells a tap from a hold) swaps the
+  pointer for **element selection** (`BrowseMode.ELEMENTS`) and back. In element mode the arrows
+  run `ELEMENT_NAV_SCRIPT` in the page, which outlines the nearest link, button or field in that
+  direction (at an edge the page scrolls; Up past the top reaches the toolbar), and OK activates
+  the outlined one (a text field opens the keyboard). It is the fallback for a remote whose
+  pointer is awkward.
+- The pointer needs the surface to hold Compose focus. The browser reclaims it after a page load
+  or when the page grabs it, and `stopTyping` resets `isFocusable` (setting touch-mode focus makes
+  a `WebView` focusable outright, and a focusable `WebView` steals the arrow keys for good).
 - Link catching (`classifyLink`): `stremio://` and manifest addresses are not loaded. They go to
   the caller's `onAddonLink` and the browser closes. The Add-ons screen passes
   `viewModel.prepareInstall`, so a configuration page's Install button ends at the install
