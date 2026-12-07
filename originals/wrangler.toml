@@ -1,0 +1,11 @@
+name = "originals-addon"
+main = "src/index.js"
+compatibility_date = "2026-09-01"
+
+# Crawler: a slice of TVmaze pages and TMDB calls per tick (each stays under the 50-subrequest cap).
+[triggers]
+crons = ["*/10 * * * *"]
+
+# The per-distributor indexes. No id: Wrangler creates the namespace on first deploy.
+[[kv_namespaces]]
+binding = "ORIGINALS"
