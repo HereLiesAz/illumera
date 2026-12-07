@@ -17,4 +17,10 @@ class PlayListingVersionTest {
         assertNull(parsePlayListingVersion("""[[["1.2.3"]] ... [[["4.5.6"]]"""))
         assertNull(parsePlayListingVersion("no version here"))
     }
+
+    @Test
+    fun aListedBuildNewerThanTheInstalledOneIsAnUpdate() {
+        assertEquals(true, AppUpdateManager.isVersionNewer("0.18.9.1", "0.18.8.1"))
+        assertEquals(false, AppUpdateManager.isVersionNewer("0.18.9.1", "0.18.9.1"))
+    }
 }
