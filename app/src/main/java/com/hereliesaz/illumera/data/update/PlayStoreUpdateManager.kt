@@ -89,12 +89,14 @@ class PlayStoreUpdateManager @Inject constructor(
                 pendingInfo = info
                 // An update flow started while this check was in flight wins.
                 if (_state.value is PlayStoreUpdateState.InProgress) return@addOnSuccessListener
-                _state.value = when (info.updateAvailability()) {
+                when (info.updateAvailability()) {
                     UpdateAvailability.UPDATE_AVAILABLE ->
-                        PlayStoreUpdateState.UpdateAvailable(info.availableVersionCode())
+                        _state.value = PlayStoreUpdateState.UpdateAvailable(info.availableVersionCode())
                     UpdateAvailability.DEVELOPER_TRIGGERED_UPDATE_IN_PROGRESS ->
-                        PlayStoreUpdateState.InProgress
-                    else -> PlayStoreUpdateState.UpToDate
+                        _state.value = PlayStoreUpdateState.InProgress
+                    // Play Core on Google TV can answer "not available" for an app the store
+                    // does have a newer version of; only the listing is authoritative then.
+                    else -> checkPlayListing(PlayStoreUpdateState.UpToDate, generation)
                 }
             }
             .addOnFailureListener { error ->
