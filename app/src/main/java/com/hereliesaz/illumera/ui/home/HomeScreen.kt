@@ -154,6 +154,11 @@ fun HomeScreen(
     // Sort chosen on a streaming-service row's header, by row id.
     val rowSortOrders by viewModel.rowSortOrders.collectAsStateWithLifecycle()
     val rowSorts = remember(rowSortOrders, viewModel) { RowSorts(rowSortOrders, viewModel::setRowSortOrder) }
+    // Hide Watched on each row's header: the viewer's choice by row id, else the tab's default.
+    val hideWatchedRows by viewModel.hideWatchedRows.collectAsStateWithLifecycle()
+    val rowWatchedFilter = remember(hideWatchedRows, tab, viewModel) {
+        RowWatchedFilter(hideWatchedRows, tab == DashboardTab.HOME, viewModel::setRowHideWatched)
+    }
     val genreContext = LocalContext.current
     // One buffered trailer, for the title after the one now playing.
     val trailerPreloader = remember { TrailerPreloader(genreContext.applicationContext) }
@@ -248,7 +253,8 @@ fun HomeScreen(
             // Thumbs up / down on the personal rows' seed titles (Home tab only).
             LocalSeedVotes provides seedVotes,
             // Sort chips on the streaming-service rows' headers.
-            LocalRowSorts provides rowSorts
+            LocalRowSorts provides rowSorts,
+            LocalRowWatchedFilter provides rowWatchedFilter
         ) {
         // LOGIC: If we are just starting OR the ViewModel is loading, show the Loading Box.
         // This box accepts focus immediately, which forces the NavDrawer to collapse.
@@ -1011,7 +1017,7 @@ fun CinematicLayout(
                                                 }
                                             }
                                         ,
-                                            titleActions = seedVoteActions(item.id) ?: rowSortActions(item)
+                                            titleActions = rowTitleActions(item)
                                         )
                                         Spacer(Modifier.height(cinematicRailTrailingSpace(categoryRowActive)))
                                     }
@@ -1768,7 +1774,7 @@ fun SimpleLayout(
                             upKeyDebouncer = upKeyDebouncer,
                             repeatGate = dpadRepeatGate,
                             pivotFocusRequester = if (heroItems.isNotEmpty() && historyItems.isEmpty() && rowIndex == 0) firstRowPivotRequester else null,
-                            titleActions = seedVoteActions(item.id) ?: rowSortActions(item)
+                            titleActions = rowTitleActions(item)
                         )
                     }
                 }

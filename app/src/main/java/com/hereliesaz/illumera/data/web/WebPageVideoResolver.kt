@@ -27,16 +27,21 @@ data class ResolvedWebVideo(val url: String, val headers: Map<String, String> = 
 @Singleton
 class WebPageVideoResolver @Inject constructor(
     private val client: OkHttpClient,
-    private val youTubeExtractor: YouTubeExtractor
+    private val youTubeExtractor: YouTubeExtractor,
+    private val sniffer: WebViewVideoSniffer
 ) {
-    suspend fun resolve(pageUrl: String, requestHeaders: Map<String, String> = emptyMap()): ResolvedWebVideo? =
-        withTimeoutOrNull(RESOLVE_TIMEOUT_MS) {
-            if (isYouTubeAddress(pageUrl)) {
-                return@withTimeoutOrNull youTubeExtractor.extractPlaybackSource(pageUrl, preferCompatiblePreview = true)
+    suspend fun resolve(pageUrl: String, requestHeaders: Map<String, String> = emptyMap()): ResolvedWebVideo? {
+        if (isYouTubeAddress(pageUrl)) {
+            return withTimeoutOrNull(RESOLVE_TIMEOUT_MS) {
+                youTubeExtractor.extractPlaybackSource(pageUrl, preferCompatiblePreview = true)
                     ?.let { ResolvedWebVideo(it.videoUrl) }
             }
-            resolveFrom(pageUrl, requestHeaders, FRAME_DEPTH, ::fetchPage)
         }
+        // The page's own text first (quick, no browser); then a hidden browser that runs the
+        // page's player, for sites that only build the video address with script.
+        return withTimeoutOrNull(RESOLVE_TIMEOUT_MS) { resolveFrom(pageUrl, requestHeaders, FRAME_DEPTH, ::fetchPage) }
+            ?: sniffer.sniff(pageUrl, requestHeaders)
+    }
 
     /** [fetch] gets a page's text (null on failure); split out so the walk can be tested. */
     internal suspend fun resolveFrom(
@@ -122,6 +127,14 @@ private val IFRAME = Regex("""(?i)<iframe\b[^>]*?\bsrc\s*=\s*["']([^"']+)["']"""
 private val VIDEO_EXTENSION = Regex("""(?i)\.(?:m3u8|mp4|webm|mpd)(?:$|[?#])""")
 private val NOISE = Regex("""(?i)(?:preview|thumb|thumbnail|sprite|trailer|teaser|poster|/ads?/|advert|banner|\.gif|vtt)""")
 private val QUALITY = Regex("""(?i)(?<![0-9])(2160|1440|1080|720|576|480|360|240)p?(?![0-9])""")
+
+/**
+ * True for an address worth taking as the video while watching a page's requests: a stream or
+ * file by extension, not an advert, preview or thumbnail clip.
+ */
+internal fun isSniffableVideoUrl(url: String): Boolean =
+    url.startsWith("http", ignoreCase = true) && VIDEO_EXTENSION.containsMatchIn(url.substringBefore('#')) &&
+        !NOISE.containsMatchIn(url)
 
 /** Undoes the escaping a page puts around a URL inside script and JSON text. */
 internal fun unescapePageText(text: String): String = text

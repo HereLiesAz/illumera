@@ -120,6 +120,7 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
@@ -161,7 +162,10 @@ fun DetailsScreen(
     // Torrent sources being added to, or already in, a debrid service (by lowercase info hash),
     // and a read of the accounts that keeps them current while the source list is open.
     debridStatuses: Map<String, com.hereliesaz.illumera.data.model.debrid.DebridSourceStatus> = emptyMap(),
-    onRefreshDebridStatuses: (suspend () -> Unit)? = null
+    onRefreshDebridStatuses: (suspend () -> Unit)? = null,
+    // Looks for a video behind a source that is only a web page (`externalUrl`); null where the
+    // app has no resolver (tests), and such sources open in the browser as before.
+    onResolveWebLink: (suspend (String) -> com.hereliesaz.illumera.data.web.ResolvedWebVideo?)? = null
 ) {
     LaunchedEffect(type, id, addonBaseUrl) { viewModel.loadDetails(type, id, addonBaseUrl) }
     val context = LocalContext.current
@@ -326,7 +330,11 @@ fun DetailsScreen(
     // centered loading spinner for auto-resolve paths, while either is showing —
     // so it's unmistakable which layer is actually interactive right now.
     val sidebarOpen = sidebarState !is SidebarState.Closed
-    val showLoadingOverlay = (state.isLoadingStreams && sidebarState is SidebarState.Closed) || isTrailerLoading
+    // A web-page source being searched for its video (see onSourceSelected).
+    var resolvingWebLink by remember { mutableStateOf(false) }
+    val webLinkScope = rememberCoroutineScope()
+    val showLoadingOverlay = (state.isLoadingStreams && sidebarState is SidebarState.Closed) || isTrailerLoading ||
+        resolvingWebLink
     val backgroundBlur by animateDpAsState(
         targetValue = if (sidebarOpen || showLoadingOverlay) 16.dp else 0.dp,
         animationSpec = tween(durationMillis = 300),
@@ -1094,8 +1102,41 @@ fun DetailsScreen(
                 if (!com.hereliesaz.illumera.ui.playback.resolvePlayableSourceUrl(stream).isNullOrEmpty()) {
                     viewModel.selectStreamForPlayback(stream)
                 } else if (!externalUrl.isNullOrBlank()) {
-                    // Link-only entries (e.g. a song list) open in the browser, as in Stremio.
-                    context.openExternalLink(externalUrl)
+                    val resolveWebLink = onResolveWebLink
+                    if (resolveWebLink == null || resolvingWebLink || com.hereliesaz.illumera.data.web.isYouTubeAddress(externalUrl)) {
+                        context.openExternalLink(externalUrl)
+                    } else {
+                        // A web page may hold a video (many sources are just that): play it in the
+                        // app, as Stremio's web player does. A page with none (e.g. a song list)
+                        // opens in the browser.
+                        resolvingWebLink = true
+                        webLinkScope.launch {
+                            val video = try {
+                                resolveWebLink(externalUrl)
+                            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                                throw cancelled
+                            } catch (_: Exception) {
+                                null
+                            } finally {
+                                resolvingWebLink = false
+                            }
+                            if (video != null) {
+                                val hints = stream.behaviorHints ?: com.hereliesaz.illumera.data.model.stremio.StreamBehaviorHints()
+                                val proxy = hints.proxyHeaders ?: com.hereliesaz.illumera.data.model.stremio.StreamProxyHeaders()
+                                viewModel.selectStreamForPlayback(
+                                    stream.copy(
+                                        url = video.url,
+                                        externalUrl = null,
+                                        behaviorHints = hints.copy(
+                                            proxyHeaders = proxy.copy(request = proxy.request.orEmpty() + video.headers)
+                                        )
+                                    )
+                                )
+                            } else {
+                                context.openExternalLink(externalUrl)
+                            }
+                        }
+                    }
                 }
             }
         )

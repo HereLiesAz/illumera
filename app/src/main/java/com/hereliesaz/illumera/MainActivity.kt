@@ -1192,6 +1192,7 @@ class MainActivity : ComponentActivity(), com.hereliesaz.illumera.ui.browser.InA
                                 resumePlaybackHint = session.resumeHintFor(detailsKey.playbackOwnerTag),
                                 debridStatuses = debridStatuses,
                                 onRefreshDebridStatuses = session::refreshDebridStatuses,
+                                onResolveWebLink = { link -> webPageVideoResolver.resolve(link) },
                                 autoSelectSource = currentProfile?.autoSelectSource ?: false,
                                 rememberSourceSelection = currentProfile?.rememberSourceSelection ?: true,
                                 onPosterResolved = { resolvedPoster = it },
