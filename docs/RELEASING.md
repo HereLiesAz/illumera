@@ -109,6 +109,22 @@ subproject — so each module's build output lands under
 `<module>/build/outputs/aar/`. `build-stremio-media.sh`'s
 `copy_release_aar()` checks both locations for this reason.
 
+### IAMF PFFFT source availability
+
+The pinned IAMF checkout (`e552e7d6d8b55530d201fd2764ca7e12d2c66cd6`)
+references Bitbucket PFFFT revision `d7a4c0206a29423478776d6b23a37bbb308f21d5`.
+CI receives HTTP 403 fetching that repository. The build helper rewrites only
+PFFFT's Bazel repository pin and BUILD rule to use
+[`marton78/pffft@a4b03590`](https://github.com/marton78/pffft/commit/a4b03590cc2a4bea56f9721996e3057835799179),
+the alternate pin used in [IAMF's upstream CMake build](https://github.com/AOMediaCodec/iamf-tools/blob/55fc16a2c64fabfbeb515b63dd52d35a90caa5c1/build_cmake.sh).
+This is a different revision with a different file layout: compile both
+`src/pffft.c` and `src/pffft_common.c`, include the private SIMD headers, and
+export `include/pffft/pffft.h` to OBR. The original pinned IAMF and Media3
+revisions and all four Android ABIs remain unchanged. The patch refuses
+unexpected upstream content rather than silently applying to a different pin.
+Central AAR cache version v4 prevents reuse of v3 artifacts. Full Android
+release builds and IAMF playback are the remaining compatibility checks.
+
 ### Bumping the Media3 version
 
 To move to a newer Media3 base:

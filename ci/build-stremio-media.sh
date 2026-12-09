@@ -82,6 +82,57 @@ git -C "$IAMF_JNI/iamf_tools" init
 git -C "$IAMF_JNI/iamf_tools" remote add origin https://github.com/AOMediaCodec/iamf-tools.git
 git -C "$IAMF_JNI/iamf_tools" fetch --depth=1 origin e552e7d6d8b55530d201fd2764ca7e12d2c66cd6
 git -C "$IAMF_JNI/iamf_tools" checkout --detach FETCH_HEAD
+# IAMF's pinned Bitbucket PFFFT remote returns HTTP 403 on CI. Use the
+# same alternate GitHub revision as IAMF's upstream build_cmake.sh
+# (iamf-tools commit 55fc16a2c64fabfbeb515b63dd52d35a90caa5c1).
+# It is a different, compatible source layout, not the original git object.
+# Fail closed if either upstream pin or BUILD layout changes.
+python3 - "$IAMF_JNI/iamf_tools" <<'PY'
+from pathlib import Path
+import sys
+
+root = Path(sys.argv[1])
+module = root / "MODULE.bazel"
+build = root / "external/pffft.BUILD"
+old_pin = '''    name = "pffft",
+    build_file = "//:external/pffft.BUILD",
+    commit = "d7a4c0206a29423478776d6b23a37bbb308f21d5",
+    remote = "https://bitbucket.org/jpommier/pffft.git",'''
+new_pin = '''    name = "pffft",
+    build_file = "//:external/pffft.BUILD",
+    commit = "a4b03590cc2a4bea56f9721996e3057835799179",
+    remote = "https://github.com/marton78/pffft.git",'''
+old_build = '''cc_library(
+    name = "pffft",
+    srcs = [
+        "pffft.c",
+    ],
+    hdrs = [
+        "pffft.h",
+    ],
+    visibility = ["//visibility:public"],
+)
+'''
+new_build = '''cc_library(
+    name = "pffft",
+    srcs = [
+        "src/pffft.c",
+        "src/pffft_common.c",
+        "src/pffft_priv_impl.h",
+    ] + glob(["src/simd/*.h"]),
+    hdrs = ["include/pffft/pffft.h"],
+    includes = ["include/pffft"],
+    linkopts = ["-lm"],
+    visibility = ["//visibility:public"],
+)
+'''
+module_text = module.read_text()
+if module_text.count(old_pin) != 1 or build.read_text() != old_build:
+    raise SystemExit("Unexpected IAMF PFFFT pin or build rule; review compatibility before rebuilding")
+module.write_text(module_text.replace(old_pin, new_pin))
+build.write_text(new_build)
+PY
+
 chmod +x "$IAMF_JNI/build_iamf_tools.sh"
 "$IAMF_JNI/build_iamf_tools.sh" "$IAMF_MAIN" "$NDK_PATH"
 
