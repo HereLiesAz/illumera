@@ -53,7 +53,7 @@ class StreamSortingService private constructor(
                         add("cellular:" + caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR))
                         add("ethernet:" + caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET))
                         val bandwidth = caps.linkDownstreamBandwidthKbps
-                        add("bandwidth:" + if (bandwidth > 0) Integer.numberOfTrailingZeros(Integer.highestOneBit(bandwidth)) else -1)
+                        add("bandwidth:" + (if (bandwidth > 0) Integer.numberOfTrailingZeros(Integer.highestOneBit(bandwidth)) else -1))
                     }
                 }
             }.getOrDefault(emptySet())

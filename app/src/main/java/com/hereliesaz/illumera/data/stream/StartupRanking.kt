@@ -94,6 +94,8 @@ internal class StartupRanking(
         private const val PRIOR = 2.0
         private val DIGEST = Regex("[0-9a-f]{24}")
         private val RELEASE_HINT = Regex("(?i)(?<![a-z0-9])(web[- .]?dl|web[- .]?rip|bluray|bdrip|remux|hdtv|x264|h[ .]?264|x265|hevc|av1|hdr10|hdr|dovi|dolby[ .]?vision|mkv|mp4|repack|proper|multi|dual|direct|debrid|cached|uncached|p2p|torrent|http|hls|dash|real[- .]?debrid|alldebrid|premiumize|torbox|torrin|easydebrid)(?![a-z0-9])")
+        private val SOURCE_TAG = Regex("(?i)\\[([a-z][a-z0-9+_-]{1,24})\\]")
+        private val PEERS = Regex("(?i)\\bpeers?[:\\s]+(\\d[\\d,.]*)")
         private val RELEASE_GROUP = Regex("(?i)-([a-z0-9]{2,32})(?:\\.(?:mkv|mp4|avi|webm))?$")
         private val UNCACHED = Regex("(?i)\\b(?:uncached|not\\s+cached|cache\\s+miss)\\b")
         private val CACHED = Regex("(?i)\\b(?:cached|cache\\s+hit)\\b")
@@ -105,7 +107,9 @@ internal class StartupRanking(
             val delivery = if (torrent) "torrent" else if (stream.behaviorHints?.notWebReady == true) "web" else "direct"
             val addon = stream.addonTransportUrl ?: stream.addonDisplayName ?: "unknown"
             val seeds = info.seeds?.let { if (it == 0) "zero" else bucket(it.toLong()) } ?: "unknown"
-            val size = info.sizeBytes?.let { bucket(it) } ?: "unknown"
+            val size = info.sizeBytes?.takeIf { it > 0 }?.let { bucket(it) } ?: "unknown"
+            val peers = PEERS.find(text)?.groupValues?.getOrNull(1)
+                ?.replace(",", "")?.replace(".", "")?.toLongOrNull()?.let { bucket(it) } ?: "unknown"
             val cache = when {
                 UNCACHED.containsMatchIn(text) -> "uncached"
                 CACHED.containsMatchIn(text) -> "cached"
@@ -120,6 +124,15 @@ internal class StartupRanking(
                 add("host:$host")
                 add("seeds:$seeds")
                 add("size:$size")
+                add("peers:$peers")
+                add("source-count:" + bucket(stream.sources.orEmpty().size.toLong() + 1))
+                if (info.seeds != null && info.seeds > 0 && info.sizeBytes != null && info.sizeBytes > 0) {
+                    add("bytes-per-seed:" + bucket(info.sizeBytes / info.seeds))
+                }
+                stream.name?.lineSequence()?.firstOrNull()?.trim()?.take(120)
+                    ?.takeIf { it.isNotBlank() }?.let { add("source-label:" + it.lowercase(Locale.ROOT)) }
+                SOURCE_TAG.findAll(text).map { it.groupValues[1] }.distinct().take(16)
+                    .forEach { add("tag:$it") }
                 add("quality:" + info.quality)
                 add("cache:$cache")
                 add("web-ready:" + stream.behaviorHints?.notWebReady)

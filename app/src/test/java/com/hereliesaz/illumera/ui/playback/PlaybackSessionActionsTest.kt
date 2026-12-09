@@ -730,6 +730,31 @@ class PlaybackSessionActionsTest {
     }
 
     @Test
+    fun `only the selected source's terminal startup result trains once`() = runTest(dispatcher) {
+        val sorter: StreamSortingService = mockk(relaxed = true)
+        val vm = session(sorter)
+        val first = Stream(url = "https://cdn/first.mkv")
+        val second = Stream(url = "https://cdn/second.mkv")
+        every { sorter.startupFeatures(first) } returns setOf("first")
+        every { sorter.startupFeatures(second) } returns setOf("second")
+        vm.startFromDetails(
+            origin = PlaybackOrigin("movie", "tt9", "Movie", "poster", ""),
+            url = first.url!!, playbackId = "tt9", playbackType = "movie",
+            playbackTitle = "Movie", stream = first, addonSubtitles = emptyList(),
+            availableStreams = listOf(first, second), episodes = emptyList(),
+            playerPreference = null, persistProfileState = {}
+        )
+        runCurrent()
+        vm.selectSourceBeforeLoad(requireNotNull(playerSourceId(second)))
+        vm.onStartupOutcome(requireNotNull(playerSourceId(first)), false)
+        vm.onStartupOutcome(requireNotNull(playerSourceId(second)), true)
+        vm.onStartupOutcome(requireNotNull(playerSourceId(second)), true)
+        verify(exactly = 1) { sorter.recordStartup(setOf("second"), any(), true) }
+        verify(exactly = 0) { sorter.recordStartup(setOf("first"), any(), any()) }
+        verify(exactly = 0) { sorter.recordStartup(any(), any(), false) }
+    }
+
+    @Test
     fun `Details replay starts over but Resume and autoplay do not inherit replay intent`() = runTest(dispatcher) {
         val vm = session()
         val stream = Stream(url = "https://cdn/one.mkv")

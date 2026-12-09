@@ -251,6 +251,14 @@ class ExoPlayerBackend(
 
     private var released = false
     private var loadToken = 0L
+    // A newly selected magnet or a suspended prepare can still leave the previous
+    // media item on the player. Its callbacks must not train the new source.
+    private var startupPreparedToken: Long? = null
+
+    private fun reportStartupFailure() {
+        if (startupPreparedToken != loadToken) return
+        currentSourceId?.let { onStartupFailure?.invoke(it) }
+    }
     private var sourceSelectionGeneration = 0L
     private var exoPlayer: ExoPlayer? = null
     private var progressJob: Job? = null
@@ -477,7 +485,7 @@ class ExoPlayerBackend(
         }
 
         override fun onRenderedFirstFrame() {
-            if (!_uiState.value.hasRenderedFirstFrame) {
+            if (startupPreparedToken == loadToken && !_uiState.value.hasRenderedFirstFrame) {
                 currentSourceId?.let { onStartupFrame?.invoke(it, exoPlayer?.duration ?: 0L) }
             }
             _uiState.update { it.copy(hasRenderedFirstFrame = true) }
@@ -530,7 +538,7 @@ class ExoPlayerBackend(
             // rather than showing an error overlay.
             if (tryNextSourceOnParsingError(error)) return
             if (error.errorCodeName.startsWith("ERROR_CODE_IO_") || error.errorCodeName.contains("PARSING")) {
-                currentSourceId?.let { onStartupFailure?.invoke(it) }
+                reportStartupFailure()
             }
             _uiState.update {
                 it.copy(
@@ -989,7 +997,7 @@ class ExoPlayerBackend(
                 loadToken++
                 val selectionToken = loadToken
                 currentSourceId = sourceId
-                _uiState.update { it.copy(errorMessage = null, isBuffering = true, currentSourceId = sourceId, hasRenderedFirstFrame = false) }
+                _uiState.update { it.copy(errorMessage = null, isBuffering = true, currentSourceId = sourceId) }
                 handler(
                     source.url,
                     source.fileIdx,
@@ -1385,6 +1393,10 @@ class ExoPlayerBackend(
     }
 
     override fun release() {
+        startupPreparedToken = null
+        onStartupSourceSelected = null
+        onStartupFailure = null
+        onStartupFrame = null
         released = true
         com.hereliesaz.illumera.ui.player.FloatingPlayer.hide(appContext)
         frameRateManager?.restoreOriginalMode()
@@ -1561,6 +1573,7 @@ class ExoPlayerBackend(
 
             MvcStats.reset()
             player.setMediaSource(finalMediaSource)
+            startupPreparedToken = token
 
             // Defer the seek to STATE_READY instead of seeking before prepare().
             // Seeking before prepare() on large MKV forces Cues parsing before any
@@ -2000,7 +2013,7 @@ class ExoPlayerBackend(
             ?: exoPlayer?.currentPosition?.coerceAtLeast(0L)
             ?: _uiState.value.positionMs.coerceAtLeast(0L)
         pendingErrorFallbackPosition = nextSource.id to resumePosition
-        currentSourceId?.let { onStartupFailure?.invoke(it) }
+        reportStartupFailure()
         selectSource(nextSource.id)
         return true
     }
@@ -2023,7 +2036,7 @@ class ExoPlayerBackend(
             ?: exoPlayer?.currentPosition?.coerceAtLeast(0L)
             ?: _uiState.value.positionMs.coerceAtLeast(0L)
         pendingErrorFallbackPosition = nextSource.id to resumePosition
-        currentSourceId?.let { onStartupFailure?.invoke(it) }
+        reportStartupFailure()
         selectSource(nextSource.id)
         return true
     }
@@ -2076,7 +2089,7 @@ class ExoPlayerBackend(
         if (currentIdx < 0) return false
         val excluded = _excludedSourceIds.value
         val nextSource = sources.drop(currentIdx + 1).firstOrNull { it.id !in excluded } ?: return false
-        currentSourceId?.let { onStartupFailure?.invoke(it) }
+        reportStartupFailure()
         selectSource(nextSource.id)
         return true
     }
