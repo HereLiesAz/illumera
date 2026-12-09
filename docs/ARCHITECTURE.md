@@ -628,3 +628,30 @@ install confirmation.
   `WutchManager`) do their first read on IO, never in the constructor: Hilt builds them on the
   caller's thread, often main during composition, and decryption through the Android Keystore
   can stall long enough for an ANR. Their state flows start empty and fill in a moment later.
+
+
+## Adaptive source startup ranking
+
+`StreamSortingService` retains the viewer's filter and language tiers, then orders
+eligible candidates by `StartupRanking`'s estimated cumulative wait per successful
+startup. With no recent measurements it uses the existing minimum-seed, size,
+addon and primary/secondary sort order. Those settings remain tie-breakers after
+learning begins. Automatic selection, including episode hand-offs, uses the learned
+order instead of letting remembered sources or binge groups override it. Manual
+choices, exclusions, disabled sorting and VPN/debrid routing policies are unchanged.
+
+The model uses a bounded, recency-weighted local history of successful first video
+frames and terminal startup failures/timeouts, measured with a monotonic clock from
+logical source selection (including resolution and retry time). Its feature
+similarity includes seed and size buckets, their interaction, quality, formats,
+release/cache hints, addon identity, host, trackers, network capabilities, VPN and
+configured delivery route. An unfamiliar combination gets a smoothed prediction
+with modest exploration optimism. Only feature digests, times and outcomes persist;
+no raw source URLs, credentials, torrent hashes or titles are stored in the model.
+Samples are shared across profiles on the device because startup performance is a
+device/network property; explicit profile preferences remain separate. A manual
+skip or exit is not a failed attempt. A debrid placeholder frame is not a successful
+startup. A background-ready hand-off is not a second cold-start sample.
+
+This estimates source startup after discovery, not addon discovery latency or
+post-start rebuffering. Network bandwidth is the OS link estimate, not a speed test.

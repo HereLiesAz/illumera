@@ -479,7 +479,7 @@ class PlaybackSessionActionsTest {
     fun `manual episode source ranking runs away from the UI thread`() = runTest(dispatcher) {
         val called = java.util.concurrent.CountDownLatch(1)
         val rankThread = java.util.concurrent.atomic.AtomicReference<Thread>()
-        val sorter: StreamSortingService = mockk()
+        val sorter: StreamSortingService = mockk(relaxed = true)
         every {
             sorter.sortAndFilter(any(), any(), any(), any(), any(), any(), any(), any(), any(), any())
         } answers {

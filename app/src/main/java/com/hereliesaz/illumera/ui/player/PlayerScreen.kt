@@ -86,6 +86,9 @@ fun PlayerScreen(
     playbackStatus: String? = null,
     /** Called when a stream draws its first frame, so a [playbackStatus] can be cleared. */
     onFirstFrameRendered: () -> Unit = {},
+    onStartupSourceSelected: ((String) -> Unit)? = null,
+    onStartupOutcome: ((String, Boolean) -> Unit)? = null,
+    onStartupTorrentFailed: (() -> Unit)? = null,
     autoFallbackEnabled: Boolean = false,
     onSuspectSource: ((PlaybackDurationStatus) -> Unit)? = null,
     onSourceChanged: ((String) -> Unit)? = null,
@@ -110,11 +113,21 @@ fun PlayerScreen(
     val playbackController = runtime.playbackController
     val renderSurface = runtime.renderSurface
 
-    LaunchedEffect(playbackController, onMagnetSourceSelected, onResolveSourceSubtitles, onResolveWebPage) {
+    LaunchedEffect(playbackController, onMagnetSourceSelected, onResolveSourceSubtitles, onResolveWebPage,
+        onStartupSourceSelected, onStartupOutcome, mediaType) {
         (playbackController as? ExoPlayerBackend)?.apply {
             this.onMagnetSourceSelected = onMagnetSourceSelected
             this.onResolveSourceSubtitles = onResolveSourceSubtitles
             this.onResolveWebPage = onResolveWebPage
+            this.onStartupSourceSelected = onStartupSourceSelected
+            this.onStartupFailure = { id -> onStartupOutcome?.invoke(id, false) }
+            this.onStartupFrame = { id, duration ->
+                // A debrid placeholder is a rendered frame, but not the requested video.
+                // The session continues its original attempt while the real file downloads.
+                if (viewModel.classifyDuration(mediaType, duration) == PlaybackDurationStatus.NORMAL) {
+                    onStartupOutcome?.invoke(id, true)
+                }
+            }
         }
     }
 
@@ -462,6 +475,7 @@ fun PlayerScreen(
             return@LaunchedEffect
         }
 
+        onStartupTorrentFailed?.invoke()
         if ((autoFallbackEnabled || progress.forceFallback) && onSuspectSource != null) {
             playbackController.pause()
             onSuspectSource(PlaybackDurationStatus.SOURCE_ERROR)

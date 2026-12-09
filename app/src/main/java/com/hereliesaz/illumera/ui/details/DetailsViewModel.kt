@@ -934,7 +934,11 @@ class DetailsViewModel @Inject constructor(
             (it.sourceSelectionId ?: it.addonTransportUrl ?: it.url) in excludedSourceIds
         }
 
-        val preferredStream = if (forceSourcePicker || !rememberSourceSelection) {
+        // Remembered choices are still available for manual picking. Once automatic
+        // ranking has evidence, they no longer override the fastest eligible source.
+        val adaptive = autoSelectSource && streamSortingService.hasStartupHistory() &&
+            profileConfigurationManager.getLastActiveProfileId()?.let { dao.getProfileById(it) }?.sourceSortingEnabled != false
+        val preferredStream = if (forceSourcePicker || !rememberSourceSelection || adaptive) {
             null
         } else {
             sourceSelectionStore.findPreferredStream(sourceSelectionId, selectableStreams)

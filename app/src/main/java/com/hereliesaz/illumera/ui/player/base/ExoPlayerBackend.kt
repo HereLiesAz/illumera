@@ -192,6 +192,11 @@ class ExoPlayerBackend(
      * The lambda receives (magnetUrl, fileIdx, fileName, onReady) where onReady should be
      * called with the localhost proxy URL once the torrent stream is ready.
      */
+    /** Logical-source events are synchronous so rapid fallback cannot misattribute outcomes. */
+    var onStartupSourceSelected: ((String) -> Unit)? = null
+    var onStartupFailure: ((String) -> Unit)? = null
+    var onStartupFrame: ((String, Long) -> Unit)? = null
+
     var onMagnetSourceSelected: ((magnetUrl: String, fileIdx: Int, fileName: String, onReady: (localUrl: String) -> Unit, onError: (message: String) -> Unit) -> Unit)? = null
 
     /**
@@ -472,6 +477,9 @@ class ExoPlayerBackend(
         }
 
         override fun onRenderedFirstFrame() {
+            if (!_uiState.value.hasRenderedFirstFrame) {
+                currentSourceId?.let { onStartupFrame?.invoke(it, exoPlayer?.duration ?: 0L) }
+            }
             _uiState.update { it.copy(hasRenderedFirstFrame = true) }
         }
 
@@ -521,6 +529,9 @@ class ExoPlayerBackend(
             // or incompatible. If other sources are loaded, silently switch to the next one
             // rather than showing an error overlay.
             if (tryNextSourceOnParsingError(error)) return
+            if (error.errorCodeName.startsWith("ERROR_CODE_IO_") || error.errorCodeName.contains("PARSING")) {
+                currentSourceId?.let { onStartupFailure?.invoke(it) }
+            }
             _uiState.update {
                 it.copy(
                     errorMessage = playbackErrorMessage(error),
@@ -830,6 +841,7 @@ class ExoPlayerBackend(
         if (released) return
         if (sourceId == currentSourceId) return
         val source = _sourceOptions.value.firstOrNull { it.id == sourceId } ?: return
+        onStartupSourceSelected?.invoke(sourceId)
         val resolver = onResolveSourceSubtitles
 
         sourceSubtitleResolutionJob?.cancel()
@@ -977,7 +989,7 @@ class ExoPlayerBackend(
                 loadToken++
                 val selectionToken = loadToken
                 currentSourceId = sourceId
-                _uiState.update { it.copy(errorMessage = null, isBuffering = true, currentSourceId = sourceId) }
+                _uiState.update { it.copy(errorMessage = null, isBuffering = true, currentSourceId = sourceId, hasRenderedFirstFrame = false) }
                 handler(
                     source.url,
                     source.fileIdx,
@@ -1988,6 +2000,7 @@ class ExoPlayerBackend(
             ?: exoPlayer?.currentPosition?.coerceAtLeast(0L)
             ?: _uiState.value.positionMs.coerceAtLeast(0L)
         pendingErrorFallbackPosition = nextSource.id to resumePosition
+        currentSourceId?.let { onStartupFailure?.invoke(it) }
         selectSource(nextSource.id)
         return true
     }
@@ -2010,6 +2023,7 @@ class ExoPlayerBackend(
             ?: exoPlayer?.currentPosition?.coerceAtLeast(0L)
             ?: _uiState.value.positionMs.coerceAtLeast(0L)
         pendingErrorFallbackPosition = nextSource.id to resumePosition
+        currentSourceId?.let { onStartupFailure?.invoke(it) }
         selectSource(nextSource.id)
         return true
     }
@@ -2062,6 +2076,7 @@ class ExoPlayerBackend(
         if (currentIdx < 0) return false
         val excluded = _excludedSourceIds.value
         val nextSource = sources.drop(currentIdx + 1).firstOrNull { it.id !in excluded } ?: return false
+        currentSourceId?.let { onStartupFailure?.invoke(it) }
         selectSource(nextSource.id)
         return true
     }

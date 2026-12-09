@@ -1852,7 +1852,7 @@ fun SourcePreferencesSettings(
         // ENABLE SORTING
         SettingToggleRow(
             label = "Sort Sources",
-            subtitle = "Rank sources by quality or file size",
+            subtitle = "Learn which sources start fastest",
             isChecked = currentProfile.sourceSortingEnabled,
             onCheckedChange = { viewModel.updateSourceSortingEnabled(currentProfile.id, it) },
             onBack = onGoBack,
@@ -1871,7 +1871,7 @@ fun SourcePreferencesSettings(
                 color = MaterialTheme.colorScheme.onBackground
             )
             Text(
-                "Choose what matters most when ranking sources.",
+                "Learned startup speed ranks eligible sources first. These preferences break ties and guide initial ranking.",
                 style = MaterialTheme.typography.bodyMedium.copy(fontSize = 12.sp),
                 color = MaterialTheme.colorScheme.onBackground.copy(0.6f),
                 modifier = Modifier.padding(top = 2.dp, bottom = 8.dp)
@@ -1893,7 +1893,7 @@ fun SourcePreferencesSettings(
                 }
 
             SettingOptionRow(
-                label = "Sort By",
+                label = "Initial Sort By",
                 options = sourceSortOptions,
                 selectedOption = currentProfile.sourceSortPrimary,
                 onOptionSelected = { viewModel.updateSourceSortPrimary(currentProfile.id, it) },
