@@ -12,6 +12,7 @@ illumera may store information needed to provide its features, including:
 
 - App profiles, preferences, theme settings, addon configuration, and playback settings.
 - Watch history, playback progress, recent searches, queue information, and source-selection preferences.
+- Device-local source startup performance history (digested source and connection features, startup durations, success/failure and observation dates) used to rank sources. It is bounded, ages out, and is not sent to a server by the ranking feature.
 - Account connection information and authentication tokens for services you choose to connect, such as Stremio, Trakt, wutch.tv, and supported debrid providers.
 - Profile images, custom hub images, and other files you choose to provide to the app.
 

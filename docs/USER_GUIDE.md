@@ -29,6 +29,13 @@ illumera is an Android TV streaming app. It finds titles through Stremio-compati
 2. Press **Play**. If you have watched part of it, you can resume.
 3. illumera asks your addons for sources, ranks them, and tries the best one. Turn on automatic source selection in Settings to skip the list; otherwise you pick from **Select Source**.
 
+When **Sort Sources** is enabled, illumera learns which sources start fastest on
+your device. It uses actual first-frame waits and failed attempts, including
+debrid/torrent resolution time, together with source metadata and connection
+conditions. Existing sorting preferences guide the initial order and break ties;
+quality/language filters and manual choices still apply. Turn sorting off to use
+the add-ons' original order.
+
 ### The source list
 
 Each row is one source. Torrent sources show where they stand in your debrid service:

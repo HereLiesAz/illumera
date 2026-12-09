@@ -1,5 +1,12 @@
 package com.hereliesaz.illumera.data.stream
 
+import android.content.Context
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
+import com.hereliesaz.illumera.data.debrid.DebridManager
+import com.hereliesaz.illumera.data.torrent.TorrentVpnGuard
+import dagger.hilt.android.qualifiers.ApplicationContext
+import javax.inject.Provider
 import com.hereliesaz.illumera.data.model.ProfileEntity
 import com.hereliesaz.illumera.data.model.ParsedStreamInfo
 import com.hereliesaz.illumera.data.model.StreamQuality
@@ -11,7 +18,59 @@ import javax.inject.Inject
 import javax.inject.Singleton
 
 @Singleton
-class StreamSortingService @Inject constructor() {
+class StreamSortingService private constructor(
+    private val startupRanking: StartupRanking,
+    private val environment: () -> Set<String>
+) {
+    /** In-memory constructor for deterministic JVM tests. */
+    constructor() : this(StartupRanking(), { emptySet() })
+
+    @Inject constructor(
+        @ApplicationContext context: Context,
+        vpnGuard: TorrentVpnGuard,
+        debrid: Provider<DebridManager>
+    ) : this(
+        startupRanking = context.getSharedPreferences("source_startup_history", Context.MODE_PRIVATE).let { prefs ->
+            StartupRanking(prefs.getString("observations", "").orEmpty(), { prefs.edit().putString("observations", it).apply() })
+        },
+        environment = {
+            runCatching {
+                val manager = context.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+                val caps = manager.getNetworkCapabilities(manager.activeNetwork)
+                val vpn = vpnGuard.isVpnActive()
+                val hasDebrid = debrid.get().canRouteTorrents()
+                val route = when {
+                    !vpn && hasDebrid -> "debrid-only"
+                    !vpn -> "torrent-blocked"
+                    vpnGuard.preferDebrid.value && hasDebrid -> "debrid-first"
+                    else -> "local-torrent"
+                }
+                buildSet {
+                    add("vpn:$vpn")
+                    add("route:$route")
+                    if (caps != null) {
+                        add("wifi:" + caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI))
+                        add("cellular:" + caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR))
+                        add("ethernet:" + caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET))
+                        val bandwidth = caps.linkDownstreamBandwidthKbps
+                        add("bandwidth:" + (if (bandwidth > 0) Integer.numberOfTrailingZeros(Integer.highestOneBit(bandwidth)) else -1))
+                    }
+                }
+            }.getOrDefault(emptySet())
+        }
+    )
+
+    /** Capture original source and connection features before resolving the playback URL. */
+    internal fun startupFeatures(stream: Stream): Set<String> =
+        StartupRanking.features(stream, StreamParser.parse(stream), environment())
+
+    /** Only terminal attempts train the shared device-local model. */
+    internal fun recordStartup(features: Set<String>, elapsedMs: Long, success: Boolean) =
+        startupRanking.observe(features, elapsedMs, success)
+
+    /** Without recent evidence, keep the established source preference order. */
+    fun hasStartupHistory(): Boolean = startupRanking.predictor() != null
+
 
     fun sortAndFilter(
         streams: List<Stream>,
@@ -51,10 +110,18 @@ class StreamSortingService @Inject constructor() {
             ).count { it }
         }
 
+        // Evaluate once per candidate. Learned latency outranks legacy tie-breakers,
+        // but never the viewer's filter and language preference tiers.
+        val predict = startupRanking.predictor()
+        val network = if (predict != null) environment() else emptySet()
+        val startupCosts = if (predict == null) emptyMap() else streams.associateWith {
+            predict(StartupRanking.features(it, parsed.getValue(it), network))
+        }
         return streams
             .sortedWith(
                 compareBy<Stream> { misses[it] ?: 0 }
                     .then(languagePreferenceComparator(profile))
+                    .thenBy { startupCosts[it] ?: 0.0 }
                     .then(buildComparator(
                     addonSortOrders = addonSortOrders,
                     sortBy = sortBy,

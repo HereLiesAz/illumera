@@ -241,6 +241,44 @@ class PlaybackSessionViewModel @Inject constructor(
     }
 
     var currentStream by mutableStateOf<Stream?>(null)
+
+    // Keep the original identity and feature snapshot through URL resolution, same-source
+    // retries and debrid waits. A new choice replaces (cancels) an unfinished observation.
+    private data class StartupAttempt(
+        val sourceId: String,
+        val features: Set<String>,
+        val startedNanos: Long,
+        var finished: Boolean = false
+    )
+
+    private var startupAttempt: StartupAttempt? = null
+
+    private fun beginStartupAttempt(stream: Stream, force: Boolean = false) {
+        val id = playerSourceId(stream) ?: return
+        if (!force && startupAttempt?.sourceId == id) return
+        startupAttempt = StartupAttempt(id, streamSortingService.startupFeatures(stream), System.nanoTime())
+    }
+
+    /** The backend selected a new logical source, before resolving or preparing it. */
+    fun onStartupSourceSelected(sourceId: String) {
+        val stream = pendingSourceSelection?.candidateStreams?.firstOrNull { playerSourceId(it) == sourceId } ?: return
+        beginStartupAttempt(stream)
+    }
+
+    /** A matching terminal startup result trains exactly once; stale results are ignored. */
+    fun onStartupOutcome(sourceId: String, success: Boolean) {
+        val attempt = startupAttempt ?: return
+        if (attempt.sourceId != sourceId || attempt.finished) return
+        attempt.finished = true
+        val elapsed = (System.nanoTime() - attempt.startedNanos) / 1_000_000L
+        streamSortingService.recordStartup(attempt.features, elapsed, success)
+    }
+
+    /** Torrent failure before any video was loaded; the controller owns the active attempt. */
+    fun onStartupTorrentFailed() {
+        startupAttempt?.let { onStartupOutcome(it.sourceId, false) }
+    }
+
     internal var pendingEpisodeSwitch by mutableStateOf<PendingEpisodeSwitch?>(null)
     var isEpisodeSwitchLoading by mutableStateOf(false)
     var episodeSwitchJob: Job? = null
@@ -465,6 +503,9 @@ class PlaybackSessionViewModel @Inject constructor(
         val stream = attempt.stream
         if (stream != null) {
             val candidates = pendingSourceSelection?.candidateStreams.orEmpty()
+            // A held source already had a startup attempt. Its background-ready hand-off
+            // is not an independent cold-start measurement.
+            startupAttempt = null
             currentStream = stream.copy(url = url)
             if (candidates.isNotEmpty()) {
                 pendingSourceSelection = PendingSourceSelection(selectedPlaybackId, stream, candidates)
@@ -521,6 +562,8 @@ class PlaybackSessionViewModel @Inject constructor(
         episodeListRecoveryJob?.cancel()
         recoveredEpisodeAddonBaseUrl = null
         currentEpisodeList = episodes
+        startupAttempt = null
+        if (playerPreference != "external") beginStartupAttempt(stream, force = true)
         currentStream = stream
         val subtitlePayload = buildSubtitlePayload(stream, addonSubtitles)
         val sourcePayloadInput = if (availableStreams.isNotEmpty()) availableStreams else listOf(stream)
@@ -574,6 +617,7 @@ class PlaybackSessionViewModel @Inject constructor(
         queueWholeShowActive = false
         episodeListRecoveryJob?.cancel()
         currentEpisodeList = emptyList()
+        startupAttempt = null
         currentStream = Stream(url = url, title = title)
         selectedPlayerSubtitles = emptyList()
         selectedPlayerSources = emptyList()
@@ -590,6 +634,7 @@ class PlaybackSessionViewModel @Inject constructor(
 
     /** Resolves the YouTube trailer [youtubeKey] of the Details page [origin] and plays it. */
     fun startTrailer(origin: PlaybackOrigin, youtubeKey: String, trailerName: String, movieType: String) {
+        startupAttempt = null
         isTrailerLoading = true
         viewModelScope.launch {
             val source = youTubeExtractor.get().extractPlaybackSource(youtubeKey)
@@ -752,7 +797,10 @@ class PlaybackSessionViewModel @Inject constructor(
                 val rememberSource = profile?.rememberSourceSelection ?: true
                 val preferred = if (rememberSource) sourceSelectionStore.findPreferredStream(nextPlaybackId, streams) else null
                 // Priority 3: First playable (autoplay or autoSelectSource)
-                val streamToPlay = bingeMatch?.takeIf { resolvePlayableSourceUrl(it) != null }
+                val adaptive = profile?.sourceSortingEnabled == true && (autoplay || autoSelect) &&
+                    streamSortingService.hasStartupHistory()
+                val streamToPlay = (if (adaptive) streams.firstOrNull(::isPlayable) else null)
+                    ?: bingeMatch?.takeIf { resolvePlayableSourceUrl(it) != null }
                     ?: preferred?.takeIf { resolvePlayableSourceUrl(it) != null }
                     ?: if (autoplay || autoSelect) {
                         streams.firstOrNull { resolvePlayableSourceUrl(it) != null }
@@ -804,6 +852,7 @@ class PlaybackSessionViewModel @Inject constructor(
                             attemptedSourceIds += currentSourceId
                             continue
                         }
+                        onStartupOutcome(watchedSourceId, false)
                         val openedKind = if (watchedUrl?.startsWith("magnet:") == true) "torrent" else "direct link"
                         val openedFrom = currentStream?.addonDisplayName ?: "unknown addon"
                         AppErrors.e(
@@ -942,7 +991,10 @@ class PlaybackSessionViewModel @Inject constructor(
                     streams, pendingSourceSelection?.candidateStreams, playerCurrentSourceUrl, enabled = autoplay || autoSelect
                 )
                 // Priority 2: Auto-select first available (only when autoSelectSource is on)
-                val streamToPlay = bingeMatch
+                val adaptive = profile?.sourceSortingEnabled == true && (autoplay || autoSelect) &&
+                    streamSortingService.hasStartupHistory()
+                val streamToPlay = (if (adaptive) streams.firstOrNull(::isPlayable) else null)
+                    ?: bingeMatch
                     ?: if (autoSelect) streams.firstOrNull(::isPlayable) else null
                 val epUrl = streamToPlay?.let(::resolvePlayableSourceUrl)
 
@@ -1151,6 +1203,7 @@ class PlaybackSessionViewModel @Inject constructor(
                     return@launch
                 }
             }
+            onStartupTorrentFailed()
             tryNextRankedSource()
         }
     }
@@ -1197,6 +1250,7 @@ class PlaybackSessionViewModel @Inject constructor(
 
     /** Opens [stream] (playable at [url]) as the current source of the ranked [candidates]. */
     private fun openRankedSource(stream: Stream, url: String, candidates: List<Stream>) {
+        beginStartupAttempt(stream, force = true)
         currentStream = stream
         pendingSourceSelection = PendingSourceSelection(
             playbackId = selectedPlaybackId,
@@ -1236,6 +1290,7 @@ class PlaybackSessionViewModel @Inject constructor(
      * is not brought back on its own.
      */
     fun skipSourceBeforeLoad() {
+        startupAttempt = null
         abandonDebridSource(currentStream)
         fallbackJob?.cancel()
         fallbackJob = viewModelScope.launch { tryNextRankedSource() }
@@ -1422,6 +1477,7 @@ class PlaybackSessionViewModel @Inject constructor(
             launchedStream = stream,
             candidateStreams = candidates
         )
+        beginStartupAttempt(stream, force = true)
         currentStream = stream
         isEpisodeSwitchLoading = false
 
@@ -1467,6 +1523,7 @@ class PlaybackSessionViewModel @Inject constructor(
      * them or get switched by a result that arrives after the viewer left.
      */
     private fun cancelBackgroundWork() {
+        startupAttempt = null
         episodeSwitchGeneration += 1L
         episodeSwitchJob?.cancel()
         episodeSwitchJob = null
@@ -1480,6 +1537,7 @@ class PlaybackSessionViewModel @Inject constructor(
     }
 
     override fun onCleared() {
+        startupAttempt = null
         torrent.release()
     }
 
