@@ -1,3 +1,5 @@
+// Release AARs are rebuilt by ci/build-stremio-media.sh (including the pinned
+// IAMF PFFFT source adaptation); see docs/RELEASING.md for the ABI contract.
 plugins {
     alias(libs.plugins.android.library)
 }
