@@ -70,13 +70,15 @@ room {
 }
 
 // About screen content comes straight from the repo documents, so the app never carries a
-// second copy: README.md (intro), docs/USER_GUIDE.md and the store what's-new file. They are
+// second copy: README.md (intro), docs/USER_GUIDE.md and automatic Git release notes.
+// The store what's-new file is a fallback for source archives without usable Git history. They are
 // registered as a generated assets directory per variant (see androidComponents below), which
 // is what makes merge, lint and bundle tasks depend on this task.
 abstract class SyncAboutAssets : DefaultTask() {
     @get:InputFile abstract val readme: RegularFileProperty
     @get:InputFile abstract val guide: RegularFileProperty
     @get:InputFile abstract val whatsNew: RegularFileProperty
+    @get:Input abstract val generatedChanges: Property<String>
     @get:OutputDirectory abstract val outputDir: DirectoryProperty
 
     @TaskAction
@@ -84,14 +86,40 @@ abstract class SyncAboutAssets : DefaultTask() {
         val about = outputDir.get().asFile.resolve("about").apply { deleteRecursively(); mkdirs() }
         readme.get().asFile.copyTo(about.resolve("README.md"))
         guide.get().asFile.copyTo(about.resolve("USER_GUIDE.md"))
-        whatsNew.get().asFile.copyTo(about.resolve("WHATS_NEW.txt"))
+        about.resolve("WHATS_NEW.txt").writeText(
+            generatedChanges.get().ifBlank { whatsNew.get().asFile.readText() }
+        )
     }
+}
+
+// GitHub and Play release jobs check out full history. Exclude the current release's
+// grouped tag so concurrent publication cannot change the range for the same version.
+// Gradle tracks the computed text as an input; source archives use the curated fallback.
+val bundledChanges = providers.provider {
+    fun gitOutput(vararg args: String): String = runCatching {
+        val command = providers.exec {
+            workingDir(rootProject.projectDir)
+            commandLine(listOf("git") + args)
+            isIgnoreExitValue = true
+        }
+        if (command.result.get().exitValue == 0) command.standardOutput.asText.get().trim() else ""
+    }.getOrDefault("")
+    val group = appVersionName.substringBeforeLast('.')
+    val previous = gitOutput("describe", "--tags", "--abbrev=0", "--match", "[0-9]*",
+        "--exclude", group, "HEAD")
+    if (previous.isBlank()) "" else gitOutput("log", "--no-merges", "--format=%s",
+        "--max-count=100", "$previous..HEAD").lineSequence()
+        .map { it.trim() }
+        .filter { it.isNotEmpty() && !it.contains("[skip ci]", ignoreCase = true) &&
+            !it.startsWith("chore(version)") && !it.startsWith("Merge ") }
+        .distinct().take(40).joinToString("\n") { "• $it" }
 }
 
 val syncAboutAssets by tasks.registering(SyncAboutAssets::class) {
     readme.set(rootProject.layout.projectDirectory.file("README.md"))
     guide.set(rootProject.layout.projectDirectory.file("docs/USER_GUIDE.md"))
     whatsNew.set(rootProject.layout.projectDirectory.file("distribution/whatsnew/whatsnew-en-US"))
+    generatedChanges.set(bundledChanges)
     outputDir.set(layout.buildDirectory.dir("generated/aboutAssets"))
 }
 

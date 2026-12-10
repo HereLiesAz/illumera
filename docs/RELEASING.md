@@ -109,6 +109,10 @@ subproject — so each module's build output lands under
 `<module>/build/outputs/aar/`. `build-stremio-media.sh`'s
 `copy_release_aar()` checks both locations for this reason.
 
+### In-app change log
+
+The About screen bundles release changes automatically at build time: Gradle reads non-merge commit subjects after the nearest prior numeric release tag, excluding the current grouped version tag and automated version commits. Both central Android release checkouts include full Git history. Source archives without a prior tag or usable history fall back to `distribution/whatsnew/whatsnew-en-US`. Keep commit subjects meaningful for users; this is an installed-build record, not a live feed of future changes.
+
 ### IAMF PFFFT source availability
 
 The pinned IAMF checkout (`e552e7d6d8b55530d201fd2764ca7e12d2c66cd6`)

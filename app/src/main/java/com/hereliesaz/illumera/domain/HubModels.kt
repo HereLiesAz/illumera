@@ -62,7 +62,8 @@ data class CategoryRow(
     val items: List<MetaItem>,
     val isInfiniteLoopEnabled: Boolean = false,
     val visibleItemCount: Int = 15,
-    val isInfiniteScrollingEnabled: Boolean = true
+    val isInfiniteScrollingEnabled: Boolean = true,
+    val isServiceRow: Boolean = false
 ) : HomeRowItem {
     
     companion object {
@@ -77,7 +78,8 @@ data class CategoryRow(
                 items = homeRow.items,
                 isInfiniteLoopEnabled = homeRow.isInfiniteLoopEnabled,
                 visibleItemCount = homeRow.visibleItemCount,
-                isInfiniteScrollingEnabled = homeRow.isInfiniteScrollingEnabled
+                isInfiniteScrollingEnabled = homeRow.isInfiniteScrollingEnabled,
+                isServiceRow = homeRow.isServiceRow
             )
         }
     }

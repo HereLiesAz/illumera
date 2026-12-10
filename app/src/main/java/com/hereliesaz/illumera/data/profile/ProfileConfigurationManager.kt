@@ -61,6 +61,7 @@ class ProfileConfigurationManager @Inject constructor(
         private const val KEY_LAST_ACTIVE_PROFILE_ID = "last_active_profile_id"
         private const val KEY_DEFAULT_SET_SEEDED = "default_addons_v2_"
         private const val KEY_TORRENTIO_SEEDED = "baked_torrentio_v1_"
+        private const val KEY_ORIGINALS_SEEDED = "baked_originals_v1_"
         private const val SNAPSHOT_DIR = "profile_snapshots"
         private const val DEFAULT_CINEMETA_MANIFEST_URL = "https://v3-cinemeta.strem.io/manifest.json"
         private const val DEFAULT_CINEMETA_TRANSPORT_URL = "https://v3-cinemeta.strem.io"
@@ -196,13 +197,13 @@ class ProfileConfigurationManager @Inject constructor(
             val configured = snapshot.catalogConfigs.mapTo(mutableSetOf()) { it.uniqueId }
             snapshot.copy(
                 addons = snapshot.addons + defaults.addons.filter {
-                    it.transportUrl.trimEnd('/') !in installed &&
-                        // A configured Torrentio already counts as installed.
+                    it.id != BakedAddons.ORIGINALS_ID && it.transportUrl.trimEnd('/') !in installed &&
+                        // Originals has its own migration; a configured Torrentio already counts as installed.
                         !(TorrentioConfig.isTorrentio(it.transportUrl) &&
                             installed.any(TorrentioConfig::isTorrentio))
                 },
                 catalogConfigs = snapshot.catalogConfigs + defaults.catalogConfigs.filter {
-                    it.uniqueId !in configured
+                    it.transportUrl != BakedAddons.ORIGINALS_URL && it.uniqueId !in configured
                 }
             ).also {
                 writeSnapshot(profileId, it)
@@ -210,8 +211,15 @@ class ProfileConfigurationManager @Inject constructor(
             }
             }
         } else snapshot
-        val repairedSnapshot = withBakedTorrentio(profileId, withBakedCatalogs(finalSnapshot)).also {
+        val originalsKey = "$KEY_ORIGINALS_SEEDED$profileId"
+        val seedOriginals = !needsInitialSetup(profileId) && !prefs.getBoolean(originalsKey, false)
+        val seededSnapshot = if (seedOriginals) withOriginals(finalSnapshot) else finalSnapshot
+        val repairedSnapshot = withBakedTorrentio(profileId, withBakedCatalogs(seededSnapshot)).also {
             if (it !== finalSnapshot) writeSnapshot(profileId, it)
+        }
+        // Persist the snapshot before marking the one-time upgrade complete.
+        if (seedOriginals && repairedSnapshot.addons.any { it.id == BakedAddons.ORIGINALS_ID }) {
+            prefs.edit().putBoolean(originalsKey, true).apply()
         }
         // Merging (keep-newest) watch history only makes sense when reloading the
         // SAME profile that's already active in the DB (e.g. recovering from a
@@ -238,7 +246,8 @@ class ProfileConfigurationManager @Inject constructor(
 
     suspend fun initializeFromScratch(profileId: Int) {
         writeSnapshot(profileId, createDefaultRuntimeSnapshot())
-        prefs.edit().putBoolean("$KEY_DEFAULT_SET_SEEDED$profileId", true).apply()
+        prefs.edit().putBoolean("$KEY_DEFAULT_SET_SEEDED$profileId", true)
+            .putBoolean("$KEY_ORIGINALS_SEEDED$profileId", true).apply()
         stremioAuthManager.clearCredentialsForProfile(profileId)
         clearPendingSetup(profileId)
     }
@@ -262,6 +271,8 @@ class ProfileConfigurationManager @Inject constructor(
         prefs.edit().putBoolean(
             "$KEY_DEFAULT_SET_SEEDED$targetProfileId",
             prefs.getBoolean("$KEY_DEFAULT_SET_SEEDED$sourceProfileId", false)
+        ).putBoolean("$KEY_ORIGINALS_SEEDED$targetProfileId",
+            prefs.getBoolean("$KEY_ORIGINALS_SEEDED$sourceProfileId", false)
         ).apply()
         val sourceGenres = context.getSharedPreferences("illumera_screen_genres", Context.MODE_PRIVATE)
         val genreEditor = sourceGenres.edit()
@@ -298,7 +309,8 @@ class ProfileConfigurationManager @Inject constructor(
                 val defaultSnapshot = createDefaultRuntimeSnapshot()
                 stremioAuthManager.clearCredentialsForProfile(profileId)
                 writeSnapshot(profileId, defaultSnapshot)
-                prefs.edit().putBoolean("$KEY_DEFAULT_SET_SEEDED$profileId", true).apply()
+                prefs.edit().putBoolean("$KEY_DEFAULT_SET_SEEDED$profileId", true)
+                    .putBoolean("$KEY_ORIGINALS_SEEDED$profileId", true).apply()
                 clearPendingSetup(profileId)
                 Result.failure(error)
             }
@@ -311,7 +323,8 @@ class ProfileConfigurationManager @Inject constructor(
      */
     suspend fun initializeFromScratchWithConnectedStremio(profileId: Int): Result<Int> {
         val defaultSnapshot = createDefaultRuntimeSnapshot()
-        prefs.edit().putBoolean("$KEY_DEFAULT_SET_SEEDED$profileId", true).apply()
+        prefs.edit().putBoolean("$KEY_DEFAULT_SET_SEEDED$profileId", true)
+            .putBoolean("$KEY_ORIGINALS_SEEDED$profileId", true).apply()
         stremioAuthManager.saveCredentialsForProfile(profileId)
         val addonsResult = stremioAuthManager.fetchAddons()
 
@@ -323,10 +336,14 @@ class ProfileConfigurationManager @Inject constructor(
                     defaultSnapshot.copy(
                         // An account's own (configured) Torrentio replaces the stock one.
                         addons = defaultSnapshot.addons.filterNot { stock ->
-                            TorrentioConfig.isTorrentio(stock.transportUrl) &&
-                                fetched.addons.any { TorrentioConfig.isTorrentio(it.transportUrl) }
+                            (TorrentioConfig.isTorrentio(stock.transportUrl) &&
+                                fetched.addons.any { TorrentioConfig.isTorrentio(it.transportUrl) }) ||
+                                (stock.id == BakedAddons.ORIGINALS_ID && fetched.addons.any { it.id == stock.id })
                         } + fetched.addons,
-                        catalogConfigs = defaultSnapshot.catalogConfigs + fetched.catalogConfigs
+                        catalogConfigs = defaultSnapshot.catalogConfigs.filterNot { config ->
+                            config.transportUrl == BakedAddons.ORIGINALS_URL &&
+                                fetched.addons.any { it.id == BakedAddons.ORIGINALS_ID }
+                        } + fetched.catalogConfigs
                     )
                 )
                 clearPendingSetup(profileId)
@@ -351,7 +368,8 @@ class ProfileConfigurationManager @Inject constructor(
             "https://7a82163c306e-stremio-netflix-catalog-addon.baby-beamup.club",
             "https://94c8cb9f702d-tmdb-addon.baby-beamup.club",
             "https://seedsphere.fly.dev",
-            "https://stremiostats.stream"
+            "https://stremiostats.stream",
+            BakedAddons.ORIGINALS_URL
         )
         var failed = 0
 
@@ -435,7 +453,8 @@ class ProfileConfigurationManager @Inject constructor(
     fun deleteProfileState(profileId: Int) {
         clearPendingSetup(profileId)
         snapshotFile(profileId).delete()
-        prefs.edit().remove("$KEY_DEFAULT_SET_SEEDED$profileId").apply()
+        prefs.edit().remove("$KEY_DEFAULT_SET_SEEDED$profileId")
+            .remove("$KEY_ORIGINALS_SEEDED$profileId").apply()
         context.getSharedPreferences("illumera_screen_genres", Context.MODE_PRIVATE).edit()
             .remove("${profileId}_movies").remove("${profileId}_series")
             .remove("${profileId}_movies_disabled").remove("${profileId}_series_disabled")
@@ -522,6 +541,28 @@ class ProfileConfigurationManager @Inject constructor(
                 sortOrder = snapshot.addons.size
             )
         )
+    }
+
+    /**
+     * Add the bundled Originals catalog once, without changing an existing configured
+     * or disabled install. Use the same baked-catalog repair path for row settings.
+     */
+    private fun withOriginals(snapshot: ProfileRuntimeSnapshot): ProfileRuntimeSnapshot {
+        if (snapshot.addons.any { it.id == BakedAddons.ORIGINALS_ID ||
+                it.transportUrl.trimEnd('/') == BakedAddons.ORIGINALS_URL }) return snapshot
+        val manifest = BakedAddons.manifest(context, BakedAddons.ORIGINALS_URL) ?: return snapshot
+        return withBakedCatalogs(snapshot.copy(addons = snapshot.addons + AddonEntity(
+            transportUrl = BakedAddons.ORIGINALS_URL,
+            id = manifest.id,
+            name = manifest.name,
+            version = manifest.version,
+            description = manifest.description,
+            iconUrl = manifest.logo,
+            isEnabled = true,
+            supportsMeta = false,
+            supportsStream = false,
+            sortOrder = (snapshot.addons.maxOfOrNull { it.sortOrder } ?: 0) + 1
+        )))
     }
 
     /**
@@ -718,7 +759,7 @@ class ProfileConfigurationManager @Inject constructor(
             }.map { it.await() }
         }
 
-        return ProfileRuntimeSnapshot(
+        return withOriginals(ProfileRuntimeSnapshot(
             addons = (listOf(addonEntity, trailerAddon) + additional.map { it.first })
                 .distinctBy { it.transportUrl },
             catalogConfigs = (configs + additional.flatMap { it.second })
@@ -726,7 +767,7 @@ class ProfileConfigurationManager @Inject constructor(
             hubRows = emptyList(),
             hubRowItems = emptyList(),
             watchHistory = emptyList()
-        )
+        ))
     }
 
     // Writers share one .tmp path per profile, and a read deletes a leftover .tmp. Without

@@ -31,6 +31,43 @@ import org.junit.Test
 class AddonRepositoryTest {
 
     @Test
+    fun originalsDistributorsReachHubAndMergeLegacyServiceWithoutAggregateCard() = runTest {
+        val api = mockk<StremioApiService>()
+        val dao = mockk<AddonDao>()
+        val original = addon("https://originals.example/lang%3Dall").copy(
+            id = "com.hereliesaz.originals",
+            catalogsJson = """[{"type":"series","id":"orig-cbs-series","name":"CBS"},
+                {"type":"series","id":"orig-netflix-series","name":"Netflix"},
+                {"type":"series","id":"orig-all-series","name":"Originals · Shows"},
+                {"type":"movie","id":"orig-netflix-movie","name":"Netflix"}]"""
+        )
+        val legacy = addon("https://legacy.example").copy(
+            catalogsJson = """[{"type":"series","id":"nfx","name":"Netflix"}]"""
+        )
+        val disabled = addon("https://disabled.example", enabled = false).copy(
+            id = original.id, catalogsJson = """[{"type":"series","id":"orig-bbc-series","name":"BBC"}]"""
+        )
+        every { dao.getAllAddons() } returns flowOf(listOf(original, legacy, disabled))
+        coEvery { api.getCatalog("https://originals.example/lang%3Dall/catalog/series/orig-netflix-series.json") } returns
+            CatalogResponse(listOf(MetaItem(id = "tt1234567", type = "series", name = "Original show")))
+        coEvery { api.getCatalog("https://legacy.example/catalog/series/nfx.json") } returns
+            CatalogResponse(listOf(MetaItem(id = "tt7654321", type = "series", name = "Licensed show")))
+        val repository = AddonRepository(api, dao)
+        assertEquals(listOf("Netflix", "CBS"), repository.streamingServices("series").map { it.name })
+        assertEquals(listOf("Netflix"), repository.streamingServices("movie").map { it.name })
+        assertEquals(setOf("tt1234567", "tt7654321"),
+            repository.getStreamingCatalog("series", "nfx").map { it.id }.toSet())
+        every { dao.getAllCatalogConfigs() } returns flowOf(listOf(
+            CatalogConfigEntity(uniqueId = "fuji", transportUrl = original.transportUrl,
+                addonName = "Originals", catalogType = "series", catalogId = "orig-fujitv-series",
+                catalogName = "Fuji TV", showInHome = true)
+        ))
+        val row = repository.getHomePairedRows().single()
+        assertEquals("Fuji TV", row.title)
+        assertTrue(row.isServiceRow)
+    }
+
+    @Test
     fun fetchNextCatalogPageUsesBaseUrlAtZeroAndSkipPathAfterward() = runTest {
         val api = mockk<StremioApiService>()
         val dao = mockk<AddonDao>(relaxed = true)

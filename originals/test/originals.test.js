@@ -1,5 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
 import { DISTRIBUTORS, distributorsFor, sourceLookup } from '../src/registry.js'
 import { langCode, parseConfig, configSegment } from '../src/langs.js'
 import { select, yearRange, toMeta, genresOf, PAGE_SIZE } from '../src/query.js'
@@ -129,6 +130,14 @@ test('manifest: all-catalogs first, one per eligible distributor, every catalog 
     assert.deepEqual(c.extra[1].options, ['popular', 'rating', 'newest', 'oldest', 'az'])
   }
   assert.ok(buildManifest({ all: false, langs: ['fr'] }).catalogs.some((c) => c.id === catalogId('tf1', 'series')))
+})
+
+test('Android bundled Originals manifest matches all distributor catalog identities and extras', () => {
+  const bundled = JSON.parse(readFileSync(new URL('../../app/src/main/assets/baked_addons/originals.json', import.meta.url), 'utf8'))
+  const live = buildManifest({ all: true, langs: [] })
+  const identities = (m) => m.catalogs.map((c) => [c.id, c.type, c.name, c.extra.map((e) => e.name)])
+  assert.equal(bundled.id, live.id)
+  assert.deepEqual(identities(bundled), identities(live))
 })
 
 test('year options: decades back to 1950 then the last 30 years', () => {

@@ -89,3 +89,7 @@ Choose which repositories appear, and add your own, under **Settings → Integra
 - **Buttons or text look wrong:** tell us what you saw; a photo of the screen helps.
 
 illumera does not host or provide any content. You are responsible for the addons you install and what you watch with them.
+
+### Originals distributors
+
+The bundled Originals addon adds broadcasters and streamers from all supported languages to Home and the Streaming service browser on Shows and Movies. Existing service cards combine their legacy Streaming Catalogs and Originals results when the service names match. The addon supplies catalogs, not playback streams. Disable it in Add-ons to hide its catalogs; existing profiles receive it once and a removed addon is not silently reinstalled. The About change log is generated from the installed build's Git history.
