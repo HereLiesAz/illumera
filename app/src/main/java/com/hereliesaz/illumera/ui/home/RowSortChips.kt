@@ -44,7 +44,7 @@ class RowSorts(
 val LocalRowSorts = compositionLocalOf<RowSorts?> { null }
 
 /** A streaming-service row: the only rows that offer sort chips. */
-internal fun isSortableServiceRow(row: CategoryRow): Boolean = StreamingServices.isServiceRowTitle(row.title)
+internal fun isSortableServiceRow(row: CategoryRow): Boolean = row.isServiceRow || StreamingServices.isServiceRowTitle(row.title)
 
 /** [state] with each streaming-service row's titles in the order chosen for it. */
 internal fun withRowSorts(

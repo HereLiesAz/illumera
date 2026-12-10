@@ -172,6 +172,29 @@ class ProfileConfigurationManagerTest {
         assertEquals(2, manager.getLastActiveProfileId())
     }
 
+    @Test
+    fun originalsMigrationSeedsAllDistributorsOnceWithoutReinstallingRemovedAddon() = runTest {
+        val profileId = 11
+        setLastActiveProfile(profileId)
+        val prefs = context.getSharedPreferences(PREFS_FILE, Context.MODE_PRIVATE)
+        prefs.edit().putBoolean("default_addons_v2_11", true)
+            .putBoolean("baked_torrentio_v1_11", true).commit()
+        val file = File(File(context.filesDir, SNAPSHOT_DIR), "profile_11.json")
+        file.parentFile?.mkdirs()
+        file.writeText("""{"addons":[],"catalogConfigs":[],"hubRows":[],"hubRowItems":[],"watchHistory":[]}""")
+        manager.loadRuntimeState(profileId)
+        val seeded = com.google.gson.Gson().fromJson(file.readText(), ProfileRuntimeSnapshot::class.java)
+        val original = seeded.addons.single()
+        assertEquals("com.hereliesaz.originals", original.id)
+        assertFalse(original.supportsStream)
+        assertTrue(seeded.catalogConfigs.any { it.catalogId == "orig-cbs-series" && it.showInHome })
+        assertTrue(seeded.catalogConfigs.any { it.catalogId == "orig-nhk-series" })
+        assertEquals(82, seeded.catalogConfigs.size)
+        file.writeText("""{"addons":[],"catalogConfigs":[],"hubRows":[],"hubRowItems":[],"watchHistory":[]}""")
+        manager.loadRuntimeState(profileId)
+        assertTrue(com.google.gson.Gson().fromJson(file.readText(), ProfileRuntimeSnapshot::class.java).addons.isEmpty())
+    }
+
     private fun setLastActiveProfile(profileId: Int) {
         context.getSharedPreferences(PREFS_FILE, Context.MODE_PRIVATE)
             .edit()

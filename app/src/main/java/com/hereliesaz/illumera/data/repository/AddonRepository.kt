@@ -395,10 +395,26 @@ class AddonRepository @Inject constructor(
         }
     }
 
-    /** A streaming service offered by an enabled "Streaming Catalogs"-style addon. */
+    /** A distributor offered by an enabled streaming or Originals catalog addon. */
     data class StreamingService(val catalogId: String, val name: String)
 
     private val streamingServiceNames = com.hereliesaz.illumera.domain.StreamingServices.names
+
+    /**
+     * Identify individual distributor catalogs, excluding Originals' aggregate feeds.
+     * Existing legacy IDs remain stable so overlapping services share a single hub card.
+     * The name mapping is only used for the known Originals addon, not arbitrary catalogs.
+     */
+    private fun streamingServiceId(addon: AddonEntity, catalog: CatalogManifest): String? {
+        if (catalog.id in streamingServiceNames) return catalog.id
+        if (addon.id != com.hereliesaz.illumera.data.profile.BakedAddons.ORIGINALS_ID ||
+            !catalog.id.startsWith("orig-") || catalog.id == "orig-all-${catalog.type}" ||
+            !catalog.id.endsWith("-${catalog.type}")) return null
+        val title = catalog.name.lowercase(java.util.Locale.ROOT).filter { it.isLetterOrDigit() }
+        return streamingServiceNames.entries.firstOrNull {
+            it.value.lowercase(java.util.Locale.ROOT).filter { c -> c.isLetterOrDigit() } == title
+        }?.key ?: catalog.id
+    }
 
     private suspend fun streamingSources(type: String, catalogId: String? = null):
         List<Pair<AddonEntity, CatalogManifest>> {
@@ -409,8 +425,9 @@ class AddonRepository @Inject constructor(
                     ?.toList().orEmpty()
             }.getOrDefault(emptyList())
             manifests.filter { catalog ->
-                catalog.type == type && catalog.id in streamingServiceNames &&
-                    (catalogId == null || catalog.id == catalogId) &&
+                val serviceId = streamingServiceId(addon, catalog)
+                catalog.type == type && serviceId != null &&
+                    (catalogId == null || serviceId == catalogId) &&
                     catalog.extra.orEmpty().none { it.isRequired }
             }.map { addon to it }
         }
@@ -419,9 +436,13 @@ class AddonRepository @Inject constructor(
     /** Streaming services available for [type] ("movie" or "series"), in a stable order. */
     suspend fun streamingServices(type: String): List<StreamingService> =
         withContext(Dispatchers.IO) {
-            val present = streamingSources(type).map { it.second.id }.toSet()
-            streamingServiceNames.filterKeys { it in present }
-                .map { (id, name) -> StreamingService(id, name) }
+            streamingSources(type).mapNotNull { (addon, catalog) ->
+                streamingServiceId(addon, catalog)?.let { id ->
+                    StreamingService(id, streamingServiceNames[id] ?: catalog.name)
+                }
+            }.distinctBy { it.catalogId }.sortedWith(compareBy<StreamingService> {
+                streamingServiceNames.keys.indexOf(it.catalogId).let { index -> if (index < 0) Int.MAX_VALUE else index }
+            }.thenBy { it.name.lowercase(java.util.Locale.ROOT) })
         }
 
     /** Every title one streaming service lists for [type]; pages through skip when supported. */
@@ -470,7 +491,8 @@ class AddonRepository @Inject constructor(
         val id: String,
         val title: String,
         val sources: List<CatalogConfigEntity>,
-        val order: Int
+        val order: Int,
+        val isServiceRow: Boolean
     )
 
     private fun homeCategoryTitle(config: CatalogConfigEntity): String {
@@ -494,7 +516,7 @@ class AddonRepository @Inject constructor(
 
     private suspend fun homeCatalogPairs(): List<HomeCatalogPair> {
         val activeAddons = dao.getAllAddons().firstOrNull().orEmpty()
-            .filter { it.isEnabled }.mapTo(mutableSetOf()) { it.transportUrl.trimEnd('/') }
+            .filter { it.isEnabled }.associateBy { it.transportUrl.trimEnd('/') }
         val configs = dao.getAllCatalogConfigs().firstOrNull().orEmpty()
             .filter { it.showInHome && it.transportUrl.trimEnd('/') in activeAddons }
             .sortedWith(compareBy({ it.homeOrder }, { it.uniqueId }))
@@ -511,7 +533,13 @@ class AddonRepository @Inject constructor(
                 id = "catalog-home:$key",
                 title = homeCategoryTitle(group.first()),
                 sources = group,
-                order = group.minOf { it.homeOrder }
+                order = group.minOf { it.homeOrder },
+                isServiceRow = group.any { config ->
+                    val addon = activeAddons[config.transportUrl.trimEnd('/')]
+                    addon != null && streamingServiceId(addon, CatalogManifest(
+                        type = config.catalogType, id = config.catalogId, name = config.catalogName.orEmpty()
+                    )) != null
+                }
             )
         }.sortedWith(compareBy({ it.order }, { it.title }))
     }
@@ -529,7 +557,8 @@ class AddonRepository @Inject constructor(
                 isInfiniteLoopEnabled = false,
                 visibleItemCount = config.visibleItemCount,
                 isInfiniteScrollingEnabled = true,
-                supportsSkip = true
+                supportsSkip = true,
+                isServiceRow = group.isServiceRow
             )
         }
     }

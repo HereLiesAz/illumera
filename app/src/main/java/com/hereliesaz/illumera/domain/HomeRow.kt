@@ -16,5 +16,7 @@ data class HomeRow(
     val secondSupportsSkip: Boolean = false,
     val fetchedPrimaryCount: Int = 0,             // Raw source counts (before dedup)
     val fetchedSecondCount: Int = 0,
-    val primarySupportsSkip: Boolean = supportsSkip
+    val primarySupportsSkip: Boolean = supportsSkip,
+    /** True for a distributor-backed Home row, including newly added Originals catalogs. */
+    val isServiceRow: Boolean = false
 )
