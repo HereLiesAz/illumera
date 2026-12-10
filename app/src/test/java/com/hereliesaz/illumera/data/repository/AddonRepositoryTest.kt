@@ -57,6 +57,14 @@ class AddonRepositoryTest {
         assertEquals(listOf("Netflix"), repository.streamingServices("movie").map { it.name })
         assertEquals(setOf("tt1234567", "tt7654321"),
             repository.getStreamingCatalog("series", "nfx").map { it.id }.toSet())
+        every { dao.getAllCatalogConfigs() } returns flowOf(listOf(
+            CatalogConfigEntity(uniqueId = "fuji", transportUrl = original.transportUrl,
+                addonName = "Originals", catalogType = "series", catalogId = "orig-fujitv-series",
+                catalogName = "Fuji TV", showInHome = true)
+        ))
+        val row = repository.getHomePairedRows().single()
+        assertEquals("Fuji TV", row.title)
+        assertTrue(row.isServiceRow)
     }
 
     @Test

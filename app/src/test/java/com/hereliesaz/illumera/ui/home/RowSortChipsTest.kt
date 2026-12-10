@@ -27,6 +27,11 @@ class RowSortChipsTest {
     }
 
     @Test
+    fun `a discovered broadcaster offers sort controls without a hardcoded name`() {
+        assertTrue(isSortableServiceRow(row("catalog-home:cbs", "CBS").copy(isServiceRow = true)))
+    }
+
+    @Test
     fun `a service row is sorted by the order chosen for it`() {
         val netflix = row("catalog-home:netflix", "Netflix")
         val state = HomeViewModel.HomeState(mixedRows = listOf(netflix))

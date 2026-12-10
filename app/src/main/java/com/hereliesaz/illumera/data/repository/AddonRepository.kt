@@ -461,6 +461,8 @@ class AddonRepository @Inject constructor(
                                 withTimeout(CATALOG_TIMEOUT_MS) {
                                     api.getCatalog(url).metas.orEmpty().sanitize()
                                 }
+                            } catch (_: TimeoutCancellationException) {
+                                emptyList()
                             } catch (e: CancellationException) {
                                 throw e
                             } catch (_: Exception) {
@@ -495,10 +497,14 @@ class AddonRepository @Inject constructor(
         val isServiceRow: Boolean
     )
 
-    private fun homeCategoryTitle(config: CatalogConfigEntity): String {
+    private fun homeCategoryTitle(config: CatalogConfigEntity, addon: AddonEntity?): String {
         val candidate = config.customTitle?.takeIf { it.isNotBlank() }
             ?: config.catalogName?.takeIf { it.isNotBlank() }
             ?: config.catalogId.replace('-', ' ').replace('_', ' ')
+        // Distributor labels are already complete names, e.g. Fuji TV, TV Asahi.
+        if (addon != null && streamingServiceId(addon, CatalogManifest(
+                type = config.catalogType, id = config.catalogId, name = config.catalogName.orEmpty()
+            )) != null) return candidate.trim()
         // TV/channel rows aren't movie/series halves. Preserve titles such as
         // "Live TV" instead of stripping their category names.
         if (config.catalogType !in setOf("movie", "series")) return candidate.trim()
@@ -522,7 +528,8 @@ class AddonRepository @Inject constructor(
             .sortedWith(compareBy({ it.homeOrder }, { it.uniqueId }))
         return configs.groupBy { config ->
             if (config.catalogType in setOf("movie", "series")) {
-                homeCategoryTitle(config).lowercase().filter { it.isLetterOrDigit() }
+                homeCategoryTitle(config, activeAddons[config.transportUrl.trimEnd('/')])
+                    .lowercase().filter { it.isLetterOrDigit() }
             } else {
                 // Non-movie catalog types (channels, live TV) remain individually
                 // configured Home rows rather than silently disappearing.
@@ -531,7 +538,7 @@ class AddonRepository @Inject constructor(
         }.map { (key, group) ->
             HomeCatalogPair(
                 id = "catalog-home:$key",
-                title = homeCategoryTitle(group.first()),
+                title = homeCategoryTitle(group.first(), activeAddons[group.first().transportUrl.trimEnd('/')]),
                 sources = group,
                 order = group.minOf { it.homeOrder },
                 isServiceRow = group.any { config ->

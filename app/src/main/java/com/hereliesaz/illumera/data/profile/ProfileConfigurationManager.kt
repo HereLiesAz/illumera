@@ -197,13 +197,13 @@ class ProfileConfigurationManager @Inject constructor(
             val configured = snapshot.catalogConfigs.mapTo(mutableSetOf()) { it.uniqueId }
             snapshot.copy(
                 addons = snapshot.addons + defaults.addons.filter {
-                    it.transportUrl.trimEnd('/') !in installed &&
-                        // A configured Torrentio already counts as installed.
+                    it.id != BakedAddons.ORIGINALS_ID && it.transportUrl.trimEnd('/') !in installed &&
+                        // Originals has its own migration; a configured Torrentio already counts as installed.
                         !(TorrentioConfig.isTorrentio(it.transportUrl) &&
                             installed.any(TorrentioConfig::isTorrentio))
                 },
                 catalogConfigs = snapshot.catalogConfigs + defaults.catalogConfigs.filter {
-                    it.uniqueId !in configured
+                    it.transportUrl != BakedAddons.ORIGINALS_URL && it.uniqueId !in configured
                 }
             ).also {
                 writeSnapshot(profileId, it)
