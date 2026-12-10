@@ -2210,7 +2210,7 @@ private fun LoadingOverlay(
     LaunchedEffect(listed, onRefreshStatuses) {
         while (listed && onRefreshStatuses != null) {
             onRefreshStatuses()
-            delay(5_000L)
+            delay(com.hereliesaz.illumera.data.debrid.DEBRID_PROGRESS_POLL_MS)
         }
     }
 
@@ -3472,7 +3472,7 @@ private fun BoxScope.PlayerSourceSidebar(
     LaunchedEffect(visible, onRefreshDebridStatuses) {
         while (visible && onRefreshDebridStatuses != null) {
             onRefreshDebridStatuses()
-            delay(5_000L)
+            delay(com.hereliesaz.illumera.data.debrid.DEBRID_PROGRESS_POLL_MS)
         }
     }
 

@@ -100,8 +100,9 @@ open class RealDebridService @Inject constructor(private val http: DebridHttp) :
         }
         // A new magnet converts first; the file choice opens once it is "waiting_files_selection".
         repeat(10) {
-            val info = (http.get("$base/torrents/info/$added", auth(apiKey)) as? DebridResult.Success)
-                ?.value?.asObjectOrNull()
+            val result = http.get("$base/torrents/info/$added", auth(apiKey))
+            if (result is DebridResult.Failure && result.httpStatus == 429) return result
+            val info = (result as? DebridResult.Success)?.value?.asObjectOrNull()
             when (info?.str("status")) {
                 "waiting_files_selection" -> {
                     return when (val r = http.post(

@@ -64,7 +64,8 @@ class DebridManager @Inject constructor(
         private const val KEY_USERNAME = "username"
         /** Comma-separated provider ids, primary first. */
         private const val KEY_PROVIDERS = "providers"
-        private const val POLL_MS = 5_000L
+        // Progress sampling stays wider than the faster UI/network refresh cadence.
+        private const val RATE_SAMPLE_MS = 5_000L
         private const val STALL_BAIL_MS = 60_000L
         private val READY_STATUSES = setOf(
             "downloaded", "ready", "finished", "completed", "cached", "seeding", "available"
@@ -164,13 +165,15 @@ class DebridManager @Inject constructor(
         publishSourceStatuses()
     }
 
-    /** Re-reads every connected library once; cheap when no service is connected. */
+    private val progressPoller = DebridProgressPoller()
+
+    /** Shared, fresh progress snapshot for visible source lists and active playback waits. */
     suspend fun refreshSourceStatuses() {
         if (connectedKeys().isEmpty()) {
             synchronized(inFlightStatuses) { libraryStatuses = emptyMap() }
             publishSourceStatuses()
         } else {
-            applyLibrary((listLibrary() as? DebridResult.Success)?.value ?: return)
+            applyLibrary((progressLibrary() as? DebridResult.Success)?.value ?: return)
         }
     }
 
@@ -349,6 +352,22 @@ class DebridManager @Inject constructor(
         return if (items.isEmpty()) results.first() else DebridResult.Success(items.flatMap { it.value })
     }
 
+    /**
+     * Coalesce simultaneous progress reads. Credential/profile changes invalidate the
+     * poller's results, and an obsolete response must never reach a new profile.
+     */
+    private suspend fun progressLibrary(): DebridResult<List<DebridItem>> {
+        val profile = activeProfileId() ?: return DebridResult.Failure("No active profile")
+        val keys = connectedKeys()
+        val result = progressPoller.read(profile, keys) { provider, key ->
+            guarded { serviceFor(provider).listProgress(key) }
+        }
+        if (activeProfileId() != profile || connectedKeys() != keys) {
+            throw CancellationException("Debrid connection changed during progress refresh")
+        }
+        return result
+    }
+
     suspend fun getStreamUrl(item: DebridItem): DebridResult<String> {
         val apiKey = getApiKey(item.provider)
             ?: return DebridResult.Failure("${item.provider.displayName} is not connected")
@@ -393,7 +412,7 @@ class DebridManager @Inject constructor(
 
         onStatus("Checking ${keys.first().first.displayName}", null)
         // Already in the account (a repeat watch, or a transfer finished earlier): no re-add.
-        (listLibrary() as? DebridResult.Success)?.value
+        (progressLibrary() as? DebridResult.Success)?.value
             ?.also(::applyLibrary)
             ?.firstOrNull { item ->
                 infoHash != null && item.infoHash?.lowercase()?.contains(infoHash) == true && isReady(item)
@@ -449,7 +468,7 @@ class DebridManager @Inject constructor(
         if (connectedKeys().isEmpty()) return null
         val wantedHash = infoHash?.trim()?.lowercase()?.takeIf { it.isNotEmpty() }
         if (wantedHash == null && normalizeFileName(fileName) == null) return null
-        val library = (listLibrary() as? DebridResult.Success)?.value ?: return null
+        val library = (progressLibrary() as? DebridResult.Success)?.value ?: return null
         val item = library.firstOrNull { candidate ->
             (wantedHash != null && candidate.infoHash?.lowercase()?.contains(wantedHash) == true) ||
                 fileNamesMatch(fileName, candidate.name)
@@ -486,13 +505,22 @@ class DebridManager @Inject constructor(
         val deadline = started + maxWaitSeconds * 1_000L
         var previousProgress: Int? = null
         var previousSampleAt = started
+        var lastProgress: Int? = null
         var lastAdvanceAt = started
 
         while (System.currentTimeMillis() < deadline) {
             // Polls every connected service: the placeholder may live in any of them.
-            val library = when (val result = listLibrary()) {
+            val library = when (val result = progressLibrary()) {
                 is DebridResult.Success -> result.value
-                is DebridResult.Failure -> return null
+                is DebridResult.Failure -> {
+                    // The shared poller enforces the provider cooldown; a 429 is not
+                    // evidence that this torrent failed. Stay within the existing deadline.
+                    if (result.httpStatus != 429) return null
+                    val remaining = deadline - System.currentTimeMillis()
+                    if (remaining <= 0L) break
+                    delay(minOf(DEBRID_PROGRESS_POLL_MS, remaining))
+                    continue
+                }
             }
             applyLibrary(library)
             val item = library.firstOrNull { candidate ->
@@ -515,30 +543,27 @@ class DebridManager @Inject constructor(
                 if (progress != null) {
                     onProgress(progress)
                     val now = System.currentTimeMillis()
+                    if (lastProgress == null || progress > (lastProgress ?: 0)) lastAdvanceAt = now
+                    lastProgress = progress
+                    // Integer percent reports and cached snapshots can be unchanged over
+                    // several UI ticks. Keep the previous five-second rate window.
                     val old = previousProgress
-                    if (old != null) {
-                        if (progress > old) lastAdvanceAt = now
-                        val elapsedSampleSeconds = ((now - previousSampleAt).coerceAtLeast(1L)) / 1000.0
-                        val rate = (progress - old).coerceAtLeast(0) / elapsedSampleSeconds
-                        val secondsRemaining = ((deadline - now).coerceAtLeast(0L)) / 1000.0
-                        if (rate > 0.0) {
-                            val estimatedSeconds = (100 - progress) / rate
-                            if (estimatedSeconds > secondsRemaining * 1.15) return null
-                        } else if (progress in 1 until 90 && now - lastAdvanceAt >= STALL_BAIL_MS) {
-                            // Only give up on a transfer that started and then stalled for a
-                            // while; queued 0% transfers ride out the deadline instead.
-                            return null
+                    if (old == null || now - previousSampleAt >= RATE_SAMPLE_MS) {
+                        if (old != null && progress > old) {
+                            val rate = (progress - old) / ((now - previousSampleAt).coerceAtLeast(1L) / 1000.0)
+                            val secondsRemaining = ((deadline - now).coerceAtLeast(0L)) / 1000.0
+                            if ((100 - progress) / rate > secondsRemaining * 1.15) return null
                         }
+                        previousProgress = progress
+                        previousSampleAt = now
                     }
-                    if (old == null) lastAdvanceAt = now
-                    previousProgress = progress
-                    previousSampleAt = now
+                    if (!ready && progress in 1 until 90 && now - lastAdvanceAt >= STALL_BAIL_MS) return null
                 }
             }
 
             val remaining = deadline - System.currentTimeMillis()
             if (remaining <= 0L) break
-            delay(minOf(POLL_MS, remaining))
+            delay(minOf(DEBRID_PROGRESS_POLL_MS, remaining))
         }
         return null
     }

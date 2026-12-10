@@ -78,5 +78,6 @@ data class DebridAccountInfo(
 
 sealed class DebridResult<out T> {
     data class Success<T>(val value: T) : DebridResult<T>()
-    data class Failure(val message: String) : DebridResult<Nothing>()
+    /** Transport metadata is optional; provider-specific logical errors still carry only a message. */
+    data class Failure(val message: String, val httpStatus: Int? = null, val retryAfterMs: Long? = null) : DebridResult<Nothing>()
 }

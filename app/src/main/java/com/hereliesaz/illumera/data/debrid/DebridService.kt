@@ -17,6 +17,9 @@ interface DebridService {
     /** Lists the items currently stored in the account's cloud (torrents/downloads/magnets). */
     suspend fun listLibrary(apiKey: String): DebridResult<List<DebridItem>>
 
+    /** Fresh account progress for active polling; providers with cached lists override this. */
+    suspend fun listProgress(apiKey: String): DebridResult<List<DebridItem>> = listLibrary(apiKey)
+
     /** Resolves a playable direct-download URL for a library item, unrestricting it if needed. */
     suspend fun getStreamUrl(apiKey: String, item: DebridItem): DebridResult<String>
 

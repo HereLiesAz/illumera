@@ -112,6 +112,21 @@ class DebridProvidersParsingTest {
     }
 
     @Test
+    fun torBoxProgressBypassesTheStaleLibraryCache() = runTest {
+        val url = "https://api.torbox.app/v1/api/torrents/mylist"
+        coEvery { http.get(url, any(), emptyMap()) } returns json(
+            """{"success":true,"data":[{"id":1,"name":"Film","progress":0.1}]}"""
+        )
+        coEvery { http.get(url, any(), mapOf("bypass_cache" to "true")) } returns json(
+            """{"success":true,"data":[{"id":1,"name":"Film","progress":0.85}]}"""
+        )
+        val service = TorBoxService(http)
+        assertEquals(10, service.listLibrary("key").value().single().progress)
+        assertEquals(85, service.listProgress("key").value().single().progress)
+        coVerify(exactly = 1) { http.get(url, any(), mapOf("bypass_cache" to "true")) }
+    }
+
+    @Test
     fun premiumizeParsesTransfersWithNullSource() = runTest {
         coEvery { http.get(any(), any(), any()) } returns json(
             """{"status":"success","transfers":[
