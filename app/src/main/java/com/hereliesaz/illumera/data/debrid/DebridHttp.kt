@@ -92,7 +92,9 @@ class DebridHttp @Inject constructor(private val client: OkHttpClient) {
                     val bodyString = it.body.string()
                     if (!it.isSuccessful) {
                         DebridResult.Failure(
-                            "HTTP ${it.code}${if (bodyString.isNotBlank()) ": ${bodyString.take(200)}" else ""}"
+                            "HTTP ${it.code}${if (bodyString.isNotBlank()) ": ${bodyString.take(200)}" else ""}",
+                            httpStatus = it.code,
+                            retryAfterMs = if (it.code == 429) retryAfterMillis(it.header("Retry-After")) else null
                         )
                     } else if (bodyString.isBlank()) {
                         DebridResult.Success(JsonObject())
@@ -106,6 +108,16 @@ class DebridHttp @Inject constructor(private val client: OkHttpClient) {
         } catch (e: Exception) {
             DebridResult.Failure(e.message ?: "Network error")
         }
+}
+
+/** HTTP Retry-After accepts delta seconds or an RFC 1123 date. */
+internal fun retryAfterMillis(value: String?, nowMs: Long = System.currentTimeMillis()): Long? {
+    val header = value?.trim() ?: return null
+    header.toLongOrNull()?.let { return it.coerceIn(0L, Long.MAX_VALUE / 1_000L) * 1_000L }
+    return runCatching {
+        (java.time.ZonedDateTime.parse(header, java.time.format.DateTimeFormatter.RFC_1123_DATE_TIME)
+            .toInstant().toEpochMilli() - nowMs).coerceAtLeast(0L)
+    }.getOrNull()
 }
 
 internal fun JsonElement.asObjectOrNull() = if (isJsonObject) asJsonObject else null

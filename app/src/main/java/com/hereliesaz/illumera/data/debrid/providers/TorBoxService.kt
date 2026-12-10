@@ -62,8 +62,16 @@ class TorBoxService @Inject constructor(private val http: DebridHttp) : DebridSe
             is DebridResult.Failure -> result
         }
 
-    override suspend fun listLibrary(apiKey: String): DebridResult<List<DebridItem>> {
-        return when (val result = http.get("$base/torrents/mylist", auth(apiKey))) {
+    override suspend fun listLibrary(apiKey: String): DebridResult<List<DebridItem>> =
+        listTorrents(apiKey, fresh = false)
+
+    /** TorBox's ordinary torrent list can be stale for ten minutes. */
+    override suspend fun listProgress(apiKey: String): DebridResult<List<DebridItem>> =
+        listTorrents(apiKey, fresh = true)
+
+    private suspend fun listTorrents(apiKey: String, fresh: Boolean): DebridResult<List<DebridItem>> {
+        val query = if (fresh) mapOf("bypass_cache" to "true") else emptyMap()
+        return when (val result = http.get("$base/torrents/mylist", auth(apiKey), query)) {
             is DebridResult.Success -> when (val data = result.value.unwrap()) {
                 is DebridResult.Success -> {
                     val list = data.value.asArrayOrNull() ?: return DebridResult.Success(emptyList())

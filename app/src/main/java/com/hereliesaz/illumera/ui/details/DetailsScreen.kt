@@ -191,7 +191,7 @@ fun DetailsScreen(
     LaunchedEffect(sourcesOpen, onRefreshDebridStatuses) {
         while (sourcesOpen && onRefreshDebridStatuses != null) {
             onRefreshDebridStatuses()
-            delay(5_000L)
+            delay(com.hereliesaz.illumera.data.debrid.DEBRID_PROGRESS_POLL_MS)
         }
     }
 
