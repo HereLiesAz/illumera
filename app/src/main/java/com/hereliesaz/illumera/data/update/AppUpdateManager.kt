@@ -8,8 +8,10 @@ import android.os.Build
 import android.os.SystemClock
 import android.util.Log
 import androidx.core.content.FileProvider
-import com.google.gson.Gson
-import com.google.gson.annotations.SerializedName
+import com.hereliesaz.aznavrail.updates.AzUpdateChecker
+import com.hereliesaz.aznavrail.updates.AzUpdateResult
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlin.coroutines.resume
 import com.hereliesaz.illumera.BuildConfig
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.Dispatchers
@@ -42,18 +44,6 @@ sealed class UpdateState {
     data class Error(val message: String) : UpdateState()
 }
 
-// GitHub Releases API response (only fields we need)
-private data class GitHubRelease(
-    @SerializedName("tag_name") val tagName: String,
-    @SerializedName("body") val body: String?,
-    @SerializedName("assets") val assets: List<GitHubAsset>
-)
-
-private data class GitHubAsset(
-    @SerializedName("browser_download_url") val downloadUrl: String,
-    @SerializedName("name") val name: String
-)
-
 @Singleton
 class AppUpdateManager @Inject constructor(
     private val okHttpClient: OkHttpClient,
@@ -73,14 +63,13 @@ class AppUpdateManager @Inject constructor(
         prefs.edit().putBoolean(KEY_UPDATE_POPUP_ENABLED, enabled).apply()
     }
 
-    private val gson = Gson()
-
     /**
      * Release body keyed by the APK URL it was published with, so the checksum used to
      * verify a download always comes from the same release as the file being downloaded
      * (not from whichever release a later check happened to see).
      */
     private val releaseBodyByApkUrl = java.util.concurrent.ConcurrentHashMap<String, String>()
+    private val assetDigestByApkUrl = java.util.concurrent.ConcurrentHashMap<String, String>()
 
     /** Recheck on foreground resume and periodically while visible, without repeating a download. */
     suspend fun checkForUpdate(force: Boolean = true) = checkMutex.withLock {
@@ -98,29 +87,29 @@ class AppUpdateManager @Inject constructor(
         lastCheckedAtMs = now
         _state.value = UpdateState.Checking
         try {
-            val release = withContext(Dispatchers.IO) { fetchLatestRelease() }
-            val apkAsset = release.assets.firstOrNull { it.name.endsWith(".apk", ignoreCase = true) }
-            val remoteVersion = apkAsset?.let { githubReleaseVersion(release.tagName, it.name) }
-                ?: release.tagName.removePrefix("v")
-            if (isNewerVersion(remoteVersion, BuildConfig.VERSION_NAME)) {
-                if (apkAsset == null) {
-                    _state.value = UpdateState.Error("Release found but no APK attached.")
-                    return@withLock
+            val result = suspendCancellableCoroutine<AzUpdateResult> { continuation ->
+                AzUpdateChecker.query(context, "${BuildConfig.GITHUB_OWNER}/${BuildConfig.GITHUB_REPO}") {
+                    if (continuation.isActive) continuation.resume(it)
                 }
-                if (!isAllowedDownloadUrl(apkAsset.downloadUrl)) {
-                    _state.value = UpdateState.Error("Update URL is not from a trusted source.")
-                    return@withLock
-                }
-                releaseBodyByApkUrl[apkAsset.downloadUrl] = release.body.orEmpty()
-                _state.value = UpdateState.UpdateAvailable(
-                    UpdateInfo(
-                        versionName = remoteVersion,
-                        changelog = stripHashFromChangelog(release.body),
-                        apkUrl = apkAsset.downloadUrl
+            }
+            when (result) {
+                is AzUpdateResult.Available -> {
+                    val asset = result.asset
+                    if (asset == null || !isAllowedDownloadUrl(asset.downloadUrl)) {
+                        _state.value = UpdateState.Error("No uniquely matching trusted APK attached to this release.")
+                        return@withLock
+                    }
+                    releaseBodyByApkUrl[asset.downloadUrl] = result.offer.notes
+                    asset.digest?.removePrefix("sha256:")?.takeIf { it.matches(Regex("[a-fA-F0-9]{64}")) }?.let {
+                        assetDigestByApkUrl[asset.downloadUrl] = it
+                    }
+                    _state.value = UpdateState.UpdateAvailable(
+                        UpdateInfo(result.offer.version, stripHashFromChangelog(result.offer.notes), asset.downloadUrl),
                     )
-                )
-            } else {
-                _state.value = UpdateState.UpToDate
+                }
+                is AzUpdateResult.UpToDate -> _state.value = UpdateState.UpToDate
+                is AzUpdateResult.Failed -> _state.value = UpdateState.Error(result.reason)
+                is AzUpdateResult.Skipped -> _state.value = UpdateState.Error("Updates are unavailable for this build or managed by its store.")
             }
         } catch (e: kotlinx.coroutines.CancellationException) {
             throw e
@@ -179,26 +168,6 @@ class AppUpdateManager @Inject constructor(
         installApk(file)
     }
 
-    /**
-     * Throws on a non-2xx response or an unparseable body instead of returning null — those are
-     * a failed check (rate limit, outage), not evidence there's no newer release. Conflating them
-     * used to report "You're up to date" for a check that never actually completed.
-     */
-    private fun fetchLatestRelease(): GitHubRelease {
-        val url = "https://api.github.com/repos/${BuildConfig.GITHUB_OWNER}/${BuildConfig.GITHUB_REPO}/releases/latest"
-        val request = Request.Builder()
-            .url(url)
-            .header("Accept", "application/vnd.github+json")
-            .build()
-
-        val response = okHttpClient.newCall(request).execute()
-        if (!response.isSuccessful) throw Exception("Update check failed: HTTP ${response.code}")
-
-        val body = response.body.string()
-        return gson.fromJson(body, GitHubRelease::class.java)
-            ?: throw Exception("Update check failed: malformed response")
-    }
-
     private fun downloadApk(apkUrl: String): File {
         val releaseBody = releaseBodyByApkUrl[apkUrl]
         val response = executeWithCheckedRedirects(apkUrl)
@@ -242,13 +211,13 @@ class AppUpdateManager @Inject constructor(
             throw Exception("Update download incomplete ($downloadedBytes of $totalBytes bytes)")
         }
 
-        // Verify checksum if one was provided in the release notes
-        val expectedHash = extractSha256FromBody(releaseBody)
-        if (expectedHash == null) {
-            Log.w("AppUpdateManager", "Release notes carry no SHA-256; APK integrity not verified")
+        // Verify every published checksum tied to this exact asset before installer handoff.
+        val expectedHashes = listOfNotNull(extractSha256FromBody(releaseBody), assetDigestByApkUrl[apkUrl])
+        if (expectedHashes.isEmpty()) {
+            Log.w("AppUpdateManager", "Release carries no SHA-256; APK checksum unavailable")
         } else {
             val actualHash = digest.digest().joinToString("") { "%02x".format(it) }
-            if (!actualHash.equals(expectedHash, ignoreCase = true)) {
+            if (expectedHashes.any { !actualHash.equals(it, ignoreCase = true) }) {
                 apkFile.delete()
                 throw SecurityException("APK checksum mismatch — file may be tampered")
             }
