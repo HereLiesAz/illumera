@@ -45,3 +45,19 @@ internal class OutOfBandSubtitle private constructor(private val cues: List<Cues
         }
     }
 }
+
+/** The subtitle MIME type named by [url]'s extension, or null when it has none Media3 can use. */
+internal fun inferSubtitleMimeType(url: String): String? {
+    val normalized = url
+        .substringBefore('?')
+        .substringBefore('#')
+        .lowercase(java.util.Locale.US)
+
+    return when {
+        normalized.endsWith(".vtt") || normalized.endsWith(".webvtt") -> MimeTypes.TEXT_VTT
+        normalized.endsWith(".ass") || normalized.endsWith(".ssa") -> MimeTypes.TEXT_SSA
+        normalized.endsWith(".ttml") || normalized.endsWith(".dfxp") -> MimeTypes.APPLICATION_TTML
+        normalized.endsWith(".srt") -> MimeTypes.APPLICATION_SUBRIP
+        else -> null
+    }
+}
