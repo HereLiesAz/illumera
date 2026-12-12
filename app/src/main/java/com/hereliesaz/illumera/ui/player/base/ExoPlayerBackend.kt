@@ -1508,7 +1508,12 @@ class ExoPlayerBackend(
             // Ensure AssHandler exists before media source creation
             if (playbackSettings.assRendererEnabled) getOrCreateAssHandler()
 
+            // Media3 never sniffs a sidecar: a null MIME becomes text/x-unknown, which no text
+            // renderer supports ("Unsupported"). Addon URLs often have no extension (OpenSubtitles
+            // serves /file/<id>), so those skip the sidecar and take the out-of-band path, which
+            // sniffs the content.
             val sidecarSubtitles = externalSubtitleSources
+                .filterValues { inferSubtitleMimeType(it.url) != null }
             loadedExternalSubtitleIds = sidecarSubtitles.keys
             val mediaSource = withContext(Dispatchers.Default) {
                 val subtitleConfigs = sidecarSubtitles.map { (_, subtitle) ->
@@ -1518,7 +1523,7 @@ class ExoPlayerBackend(
                         .setLanguage(subtitle.language)
                         .setRoleFlags(C.ROLE_FLAG_SUBTITLE)
                         .also { builder ->
-                            inferSubtitleMimeType(subtitle.url)?.let { builder.setMimeType(it) }
+                            builder.setMimeType(inferSubtitleMimeType(subtitle.url))
                         }
                         .build()
                 }
@@ -2816,21 +2821,6 @@ class ExoPlayerBackend(
         }
 
         return "Subtitle $fallbackIndex"
-    }
-
-    private fun inferSubtitleMimeType(url: String): String? {
-        val normalized = url
-            .substringBefore('?')
-            .substringBefore('#')
-            .lowercase(Locale.US)
-
-        return when {
-            normalized.endsWith(".vtt") || normalized.endsWith(".webvtt") -> MimeTypes.TEXT_VTT
-            normalized.endsWith(".ass") || normalized.endsWith(".ssa") -> MimeTypes.TEXT_SSA
-            normalized.endsWith(".ttml") || normalized.endsWith(".dfxp") -> MimeTypes.APPLICATION_TTML
-            normalized.endsWith(".srt") -> MimeTypes.APPLICATION_SUBRIP
-            else -> null  // unknown extension, let ExoPlayer sniff
-        }
     }
 
     private fun resolveSubtitleFormatTag(
