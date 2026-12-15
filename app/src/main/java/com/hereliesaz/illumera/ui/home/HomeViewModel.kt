@@ -182,11 +182,32 @@ class HomeViewModel @Inject constructor(
 
     private val _rowSortOrders = MutableStateFlow<Map<String, ScreenGenreRows.TitleOrder>>(emptyMap())
 
-    /** Sort chosen on a streaming-service row's header, by row id. Kept for the session. */
+    /** Sort chosen on a streaming-service row's header, by row id. Stored per profile (see [RowSortStore]). */
     val rowSortOrders: StateFlow<Map<String, ScreenGenreRows.TitleOrder>> = _rowSortOrders
 
-    fun setRowSortOrder(rowId: String, order: ScreenGenreRows.TitleOrder) =
+    private val rowSortStore by lazy {
+        RowSortStore(context.getSharedPreferences("illumera_row_sorts", Context.MODE_PRIVATE))
+    }
+    private var rowSortProfileId: Int? = null
+
+    /** Swaps in [profileId]'s stored orders (read off the main thread) when the profile changes. */
+    private fun loadRowSorts(profileId: Int?) {
+        if (profileId == rowSortProfileId) return
+        rowSortProfileId = profileId
+        _rowSortOrders.value = emptyMap()
+        if (profileId == null) return
+        viewModelScope.launch(Dispatchers.IO) {
+            val stored = rowSortStore.load(profileId)
+            // A choice made while this was loading wins over what was stored.
+            if (rowSortProfileId == profileId) _rowSortOrders.update { stored + it }
+        }
+    }
+
+    fun setRowSortOrder(rowId: String, order: ScreenGenreRows.TitleOrder) {
         _rowSortOrders.update { it + (rowId to order) }
+        val profileId = rowSortProfileId ?: return
+        viewModelScope.launch(Dispatchers.IO) { rowSortStore.save(profileId, rowId, order) }
+    }
 
     private val _hideWatchedRows = MutableStateFlow<Map<String, Boolean>>(emptyMap())
 
@@ -491,6 +512,7 @@ class HomeViewModel @Inject constructor(
      */
     fun displayState(tab: DashboardTab, profileId: Int?): StateFlow<HomeState> {
         val key = DisplayKey(tab, profileId)
+        loadRowSorts(profileId)
         displayJob?.cancel()
         val screen = screenNameOf(tab)
         val titleOrderFor: (String) -> ScreenGenreRows.TitleOrder = { title ->
