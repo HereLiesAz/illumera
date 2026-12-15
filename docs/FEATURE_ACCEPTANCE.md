@@ -306,7 +306,7 @@ The Play release for commit `7119e8e` failed two of 509 unit tests in `GenreRowR
 
 ## Home streaming-service sort chips and Search keyboard (November 8, 2026) — device validation pending
 
-- **Home → Netflix / HBO Max / Disney+ / Prime Video / Apple TV+ / Paramount+ / Hulu / Peacock rows:** the row title is followed by sort chips (Default, Rating, Newest, Oldest, A–Z, Z–A). Selecting one re-orders that row only; the choice is kept for the session. Rows with any other title have no chips.
+- **Home → Netflix / HBO Max / Disney+ / Prime Video / Apple TV+ / Paramount+ / Hulu / Peacock rows:** the row title is followed by sort chips (Default, Rating, Newest, Oldest, A–Z, Z–A). Selecting one re-orders that row only; the choice is kept per profile and survives restarts (`RowSortStore`). Rows with any other title have no chips.
 - **Reaching header controls:** D-pad Up from a card in such a row stops on its chips first (Left/Right move between them, Enter selects, Down returns to the cards, another Up goes to the row above). The same stop now exists for the thumbs up / down on the "More like …" / "Because you watched …" rows, which Up used to skip past.
 - **Search keyboard (TV):**
   - Layout: mic key on top, then letters and digits, then Space / Backspace / System keyboard, then a full-width **Search** key (it replaces the mic key at the bottom).
@@ -323,3 +323,8 @@ The Play release for commit `7119e8e` failed two of 509 unit tests in `GenreRowR
 - **Web-page video:** `WebViewVideoSniffer` is the fallback when `WebPageVideoResolver` finds nothing in a page's HTML; a link-only (`externalUrl`) source is resolved the same way when picked in Details, and opens in the browser only if no video is found. Tests: `WebPageVideoResolverTest` (`isSniffableVideoUrl`, `NUDGE_SCRIPT`). The sniffer itself (a live `WebView`) needs a device and a real site; DRM, logins and captchas are not bypassed.
 - **Hide Watched:** an eye on each row's title line, before the thumbs. Home rows default to hidden (as before), Movies/Series to shown; the viewer's choice is per row for the session. Tests: `HomeDisplayTest` (per-row override on Home and Movies).
 
+## Home focus, personal-row seeds and debrid startup (December 15, 2026) — device validation pending
+
+- **Home → launch or return:** focus lands on the first Continue Watching card, never on the first catalog row (New). Focus waits for watch history and next-up to report (at most two seconds); with no Continue Watching it settles on the first catalog row as before.
+- **Home → More like / Because you watched:** seeds are only titles you chose to play. A title the queue or its suggestions started is never a seed, and the queue playing the next episode of a show you picked does not remove that show as a seed.
+- **Playback → debrid torrent:** the source's startup is timed to 100% at your debrid service, not to its first frame. If an earlier source sent to debrid reaches 100% while a later one is still downloading, playback switches to the earlier one (status line: "Another source reached 100% in your debrid service first"). A source you left yourself never returns.

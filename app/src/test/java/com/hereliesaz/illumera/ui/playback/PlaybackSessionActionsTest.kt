@@ -1033,6 +1033,98 @@ class PlaybackSessionActionsTest {
         assertTrue(events.isEmpty())
     }
 
+    // ---- Debrid startup is timed to 100% ----
+
+    private val hashB = "b".repeat(40)
+    private val debridB = Stream(name = "B", infoHash = hashB, fileIdx = 0)
+
+    @Test
+    fun `a debrid torrent trains at 100 percent and its first frame does not train again`() = runTest(dispatcher) {
+        val sorter: StreamSortingService = mockk(relaxed = true)
+        every { sorter.startupFeatures(debridA) } returns setOf("a")
+        every { debridManager.canRouteTorrents() } returns true
+        coEvery { debridManager.resolveMagnet(any(), any(), any(), any()) } returns "https://debrid/a.mkv"
+        val vm = session(sorter)
+        vm.startFromDetails(
+            origin = PlaybackOrigin("movie", "tt9", "Movie", "poster", ""),
+            url = "magnet:?xt=urn:btih:$hashA", playbackId = "tt9", playbackType = "movie",
+            playbackTitle = "Movie", stream = debridA, addonSubtitles = emptyList(),
+            availableStreams = listOf(debridA), episodes = emptyList(),
+            playerPreference = null, persistProfileState = {}
+        )
+        runCurrent()
+
+        vm.startTorrent("magnet:?xt=urn:btih:$hashA", 0, "")
+        runCurrent()
+        // The video's first frame arrives after the download finished: it is not a second sample.
+        vm.onStartupOutcome(requireNotNull(playerSourceId(debridA)), true)
+
+        verify(exactly = 1) { sorter.recordStartup(setOf("a"), any(), true) }
+    }
+
+    @Test
+    fun `an earlier debrid source that reaches 100 percent first replaces the one still downloading`() = runTest(dispatcher) {
+        val sorter: StreamSortingService = mockk(relaxed = true)
+        every { sorter.startupFeatures(debridA) } returns setOf("a")
+        every { sorter.startupFeatures(debridB) } returns setOf("b")
+        every { debridManager.canRouteTorrents() } returns true
+        coEvery { debridManager.resolveMagnet(match { it.contains(hashA) }, any(), any(), any()) } returns null
+        coEvery { debridManager.resolveMagnet(match { it.contains(hashB) }, any(), any(), any()) } coAnswers {
+            awaitCancellation()
+        }
+        coEvery { debridManager.readyUrlFor(hashA, any(), any()) } returns null
+        val vm = session(sorter)
+        vm.pendingSourceSelection = PendingSourceSelection("tt1:1:1", debridA, listOf(debridA, debridB))
+        vm.currentStream = debridA
+        vm.selectedVideoUrl = ""
+        vm.startTorrent("magnet:?xt=urn:btih:$hashA", 0, "")
+        runCurrent()
+
+        // A missed its wait; B is now downloading and A is still being fetched by the service.
+        vm.currentStream = debridB
+        val ready = mutableListOf<String>()
+        vm.startTorrent("magnet:?xt=urn:btih:$hashB", 0, "", onReady = { ready += it })
+        runCurrent()
+        advanceTimeBy(DEBRID_RACE_POLL_MS + 1)
+        runCurrent()
+        assertTrue("A is not at 100% yet", ready.isEmpty())
+
+        coEvery { debridManager.readyUrlFor(hashA, any(), any()) } returns "https://debrid/a.mkv"
+        advanceTimeBy(DEBRID_RACE_POLL_MS + 1)
+        runCurrent()
+
+        assertEquals(listOf("https://debrid/a.mkv"), ready)
+        assertEquals("https://debrid/a.mkv", vm.currentStream?.url)
+        // A's time to 100% trains; B never got a frame or a 100%, so it trains nothing.
+        verify(exactly = 1) { sorter.recordStartup(setOf("a"), any(), true) }
+        verify(exactly = 0) { sorter.recordStartup(setOf("b"), any(), any()) }
+    }
+
+    @Test
+    fun `a source the viewer left never wins the race`() = runTest(dispatcher) {
+        every { debridManager.canRouteTorrents() } returns true
+        coEvery { debridManager.resolveMagnet(match { it.contains(hashA) }, any(), any(), any()) } returns null
+        coEvery { debridManager.resolveMagnet(match { it.contains(hashB) }, any(), any(), any()) } coAnswers {
+            awaitCancellation()
+        }
+        coEvery { debridManager.readyUrlFor(hashA, any(), any()) } returns "https://debrid/a.mkv"
+        val vm = session()
+        vm.pendingSourceSelection = PendingSourceSelection("tt1:1:1", debridA, listOf(debridA, debridB))
+        vm.currentStream = debridA
+        vm.selectedVideoUrl = ""
+        vm.startTorrent("magnet:?xt=urn:btih:$hashA", 0, "")
+        runCurrent()
+
+        // The viewer picks B themselves, leaving A for good.
+        vm.onPlayerSourceChanged(playerSourceId(debridB)!!)
+        vm.startTorrent("magnet:?xt=urn:btih:$hashB", 0, "")
+        runCurrent()
+        advanceTimeBy(DEBRID_RACE_POLL_MS * 3)
+        runCurrent()
+
+        coVerify(exactly = 0) { debridManager.readyUrlFor(hashA, any(), any()) }
+    }
+
     // ---- Debrid and the VPN ----
 
     private val vpnMagnet = "magnet:?xt=urn:btih:${"d".repeat(40)}"

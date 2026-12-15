@@ -48,7 +48,7 @@ Long-press a row to exclude it from the automatic queue.
 
 ### While it loads
 
-The loading screen lists what is happening, step by step. For debrid it also lists **every source sent to your service for this title**, each with its own percentage and bar, so you can see which one is closest to ready.
+The loading screen lists what is happening, step by step. For debrid it also lists **every source sent to your service for this title**, each with its own percentage and bar, so you can see which one is closest to ready. If an earlier source reaches 100% while a later one is still downloading, illumera switches to it automatically.
 
 You do not have to wait. **Next source** and **More sources** are available while a source is still loading. A source you move on from yourself is not brought back on its own; one that simply ran out of time is, if it turns out to be ready, but only after the next source has been tried.
 
