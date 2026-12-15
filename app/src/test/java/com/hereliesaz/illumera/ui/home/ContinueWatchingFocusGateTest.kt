@@ -3,6 +3,7 @@ package com.hereliesaz.illumera.ui.home
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.ui.test.junit4.createComposeRule
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -33,6 +34,8 @@ class ContinueWatchingFocusGateTest {
         assertFalse("rows alone must not take focus", open)
 
         ready = true
+        // The clock is paused, so the write is not applied on its own: publish it, then draw a frame.
+        Snapshot.sendApplyNotifications()
         compose.mainClock.advanceTimeByFrame()
         assertTrue(open)
     }
