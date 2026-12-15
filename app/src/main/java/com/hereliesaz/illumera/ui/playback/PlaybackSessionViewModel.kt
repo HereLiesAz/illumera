@@ -608,6 +608,8 @@ class PlaybackSessionViewModel @Inject constructor(
     fun stopTorrent() {
         debridJob?.cancel()
         debridJob = null
+        debridRaceJob?.cancel()
+        debridRaceJob = null
         torrent.stop()
     }
 

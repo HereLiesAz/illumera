@@ -1045,14 +1045,11 @@ class PlaybackSessionActionsTest {
         every { debridManager.canRouteTorrents() } returns true
         coEvery { debridManager.resolveMagnet(any(), any(), any(), any()) } returns "https://debrid/a.mkv"
         val vm = session(sorter)
-        vm.startFromDetails(
-            origin = PlaybackOrigin("movie", "tt9", "Movie", "poster", ""),
-            url = "magnet:?xt=urn:btih:$hashA", playbackId = "tt9", playbackType = "movie",
-            playbackTitle = "Movie", stream = debridA, addonSubtitles = emptyList(),
-            availableStreams = listOf(debridA), episodes = emptyList(),
-            playerPreference = null, persistProfileState = {}
-        )
-        runCurrent()
+        vm.pendingSourceSelection = PendingSourceSelection("tt1:1:1", debridA, listOf(debridA))
+        vm.currentStream = debridA
+        vm.selectedVideoUrl = ""
+        // The player selected A as its logical source: the first-frame observation opens here.
+        vm.onStartupSourceSelected(requireNotNull(playerSourceId(debridA)))
 
         vm.startTorrent("magnet:?xt=urn:btih:$hashA", 0, "")
         runCurrent()
@@ -1123,6 +1120,9 @@ class PlaybackSessionActionsTest {
         runCurrent()
 
         coVerify(exactly = 0) { debridManager.readyUrlFor(hashA, any(), any()) }
+        // B still waits; end it so the race's polling does not outlive the test.
+        vm.stopTorrent()
+        advanceTimeBy(DEBRID_RACE_POLL_MS)
     }
 
     // ---- Debrid and the VPN ----
