@@ -33,11 +33,17 @@ class ContinueWatchingFocusGateTest {
         compose.mainClock.advanceTimeByFrame()
         assertFalse("rows alone must not take focus", open)
 
-        ready = true
-        // The clock is paused, so the write is not applied on its own: publish it, then draw a frame.
-        Snapshot.sendApplyNotifications()
+        // Publish the external data change on the UI thread. The first frame can
+        // schedule recomposition, with the next frame applying it. Stay well below the cap.
+        compose.runOnIdle {
+            ready = true
+            Snapshot.sendApplyNotifications()
+        }
         compose.mainClock.advanceTimeByFrame()
-        assertTrue(open)
+        compose.mainClock.advanceTimeByFrame()
+        compose.runOnIdle {
+            assertTrue("reported data must open the gate before the timeout", open)
+        }
     }
 
     @Test
