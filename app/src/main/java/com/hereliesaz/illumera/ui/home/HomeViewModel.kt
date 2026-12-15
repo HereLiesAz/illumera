@@ -23,7 +23,9 @@ import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.Dispatchers
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.flatMapLatest
@@ -182,11 +184,44 @@ class HomeViewModel @Inject constructor(
 
     private val _rowSortOrders = MutableStateFlow<Map<String, ScreenGenreRows.TitleOrder>>(emptyMap())
 
-    /** Sort chosen on a streaming-service row's header, by row id. Kept for the session. */
+    /** Sort chosen on a streaming-service row's header, by row id. Stored per profile (see [RowSortStore]). */
     val rowSortOrders: StateFlow<Map<String, ScreenGenreRows.TitleOrder>> = _rowSortOrders
 
-    fun setRowSortOrder(rowId: String, order: ScreenGenreRows.TitleOrder) =
+    private val rowSortStore by lazy {
+        RowSortStore(context.getSharedPreferences("illumera_row_sorts", Context.MODE_PRIVATE))
+    }
+    private var rowSortProfileId: Int? = null
+
+    /** Swaps in [profileId]'s stored orders (read off the main thread) when the profile changes. */
+    private fun loadRowSorts(profileId: Int?) {
+        if (profileId == rowSortProfileId) return
+        rowSortProfileId = profileId
+        _rowSortOrders.value = emptyMap()
+        if (profileId == null) return
+        viewModelScope.launch(Dispatchers.IO) {
+            val stored = rowSortStore.load(profileId)
+            // A choice made while this was loading wins over what was stored.
+            if (rowSortProfileId == profileId) _rowSortOrders.update { stored + it }
+        }
+    }
+
+    fun setRowSortOrder(rowId: String, order: ScreenGenreRows.TitleOrder) {
         _rowSortOrders.update { it + (rowId to order) }
+        val profileId = rowSortProfileId ?: return
+        viewModelScope.launch(Dispatchers.IO) { rowSortStore.save(profileId, rowId, order) }
+    }
+
+    private val historyLoaded = MutableStateFlow(false)
+    private val nextUpLoaded = MutableStateFlow(false)
+
+    /**
+     * Whether Continue Watching's two sources (history, next up) have each reported once for the
+     * screen on show. Rows load from a cache and are ready before they do, so focus must wait for
+     * this or it settles on the first catalog row and never moves to Continue Watching.
+     */
+    val continueWatchingReady: StateFlow<Boolean> =
+        combine(historyLoaded, nextUpLoaded) { history, nextUp -> history && nextUp }
+            .stateIn(viewModelScope, SharingStarted.Eagerly, false)
 
     private val _hideWatchedRows = MutableStateFlow<Map<String, Boolean>>(emptyMap())
 
@@ -491,6 +526,7 @@ class HomeViewModel @Inject constructor(
      */
     fun displayState(tab: DashboardTab, profileId: Int?): StateFlow<HomeState> {
         val key = DisplayKey(tab, profileId)
+        loadRowSorts(profileId)
         displayJob?.cancel()
         val screen = screenNameOf(tab)
         val titleOrderFor: (String) -> ScreenGenreRows.TitleOrder = { title ->
@@ -1758,6 +1794,9 @@ class HomeViewModel @Inject constructor(
             // Remove legacy fake history at the source (including currently active
             // profiles), not merely from the UI. The profile lock prevents cleanup
             // accidentally touching another profile during rapid switching.
+            // Only Home has a Continue Watching row; the other screens are ready at once.
+            historyLoaded.value = screenName != "home"
+            nextUpLoaded.value = screenName != "home"
             if (screenName == "home") {
                 profileConfigurationManager.withActiveProfileRuntime(currentProfileId) {
                     dao.pruneUnplayedHistory()
@@ -1765,6 +1804,7 @@ class HomeViewModel @Inject constructor(
                 launch {
                     dao.getWatchHistory().collect { history ->
                         _state.update { it.copy(history = history) }
+                        historyLoaded.value = true
                     }
                 }
                 // Rebuilt when the recent played titles, the row counts or a thumbs vote
@@ -1796,6 +1836,7 @@ class HomeViewModel @Inject constructor(
                 launch {
                     dao.getActiveSeriesNextUp(currentProfileId).collect { nextUp ->
                         _state.update { it.copy(seriesNextUp = nextUp) }
+                        nextUpLoaded.value = true
                     }
                 }
             } else {

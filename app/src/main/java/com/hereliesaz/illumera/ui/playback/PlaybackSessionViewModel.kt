@@ -38,6 +38,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
@@ -62,6 +63,9 @@ internal const val DEBRID_RESOLVE_WAIT_SECONDS = 120
 
 /** Debrid-first on a VPN: long enough for a cached or already-added title, then switch to the torrent. */
 internal const val DEBRID_PREFERRED_WAIT_SECONDS = 15
+
+/** How often a source waiting on its debrid download checks whether an earlier one reached 100% first. */
+internal const val DEBRID_RACE_POLL_MS = 3_000L
 
 /** True for a saved stream URL that can't outlive the process (local torrent server, YouTube CDN). */
 internal fun isUnresumableAfterRestore(url: String): Boolean {
@@ -373,7 +377,7 @@ class PlaybackSessionViewModel @Inject constructor(
         torrent.stop()
         torrent.progress = TorrentProgress("Checking your debrid service", debrid = true)
         val wanted = wantedFileFor(fileName)
-        val attempt = DebridAttempt(currentStream, magnetInfoHash(magnet), wanted)
+        val attempt = newDebridAttempt(currentStream, magnetInfoHash(magnet), wanted)
         debridAttempts.removeAll { it.sameSourceAs(attempt) }
         debridAttempts += attempt
         attempt.infoHash?.let { hash ->
@@ -381,7 +385,7 @@ class PlaybackSessionViewModel @Inject constructor(
                 debridSources = debridSources + DebridSourceEntry(hash, debridSourceLabel(attempt.stream))
             }
         }
-        debridJob = viewModelScope.launch {
+        val waiting = viewModelScope.launch {
             val url = try {
                 debridManager.resolveMagnet(magnet, wanted, waitSeconds) { status, percent ->
                     torrent.progress = TorrentProgress(status, progress = percent?.div(100f), debrid = true)
@@ -394,6 +398,8 @@ class PlaybackSessionViewModel @Inject constructor(
             }
             when {
                 url != null -> {
+                    // 100% at the service is the measurement, not the first frame after it.
+                    observeDebridReady(attempt)
                     debridAttempts.remove(attempt)
                     if (heldReady?.first === attempt) heldReady = null
                     torrent.progress = null
@@ -414,17 +420,48 @@ class PlaybackSessionViewModel @Inject constructor(
                 }
             }
         }
+        debridJob = waiting
+        raceEarlierDebridSources(attempt, waiting, onReady)
     }
 
     private var debridJob: Job? = null
+    private var debridRaceJob: Job? = null
 
     /**
      * A source sent to a debrid service that hasn't delivered yet: it may still finish while
      * the viewer moves on, so every move to another source looks at these first.
      */
-    private class DebridAttempt(val stream: Stream?, val infoHash: String?, val wanted: WantedFile) {
+    private class DebridAttempt(
+        val stream: Stream?,
+        val infoHash: String?,
+        val wanted: WantedFile,
+        /** The source's startup features and send time: its own clock, whichever source is playing. */
+        val features: Set<String> = emptySet(),
+        val sentNanos: Long = System.nanoTime()
+    ) {
+        var observed = false
+
         fun sameSourceAs(other: DebridAttempt) =
             infoHash != null && infoHash == other.infoHash && wanted == other.wanted
+    }
+
+    private fun newDebridAttempt(stream: Stream?, infoHash: String?, wanted: WantedFile) =
+        DebridAttempt(stream, infoHash, wanted, stream?.let(streamSortingService::startupFeatures).orEmpty())
+
+    /**
+     * Trains the startup model with how long [attempt] took to reach 100% at the debrid service,
+     * once. A debrid source is never timed to its first frame: that favours whichever source the
+     * app happened to open, and says nothing about the service's download.
+     */
+    private fun observeDebridReady(attempt: DebridAttempt) {
+        if (attempt.observed) return
+        attempt.observed = true
+        if (attempt.features.isNotEmpty()) {
+            val elapsed = (System.nanoTime() - attempt.sentNanos) / 1_000_000L
+            streamSortingService.recordStartup(attempt.features, elapsed, true)
+        }
+        val id = attempt.stream?.let(::playerSourceId)
+        startupAttempt?.takeIf { id != null && it.sourceId == id }?.finished = true
     }
 
     private val debridAttempts = mutableListOf<DebridAttempt>()
@@ -464,7 +501,16 @@ class PlaybackSessionViewModel @Inject constructor(
      */
     private suspend fun holdReadyDebridSource() {
         if (heldReady != null || debridAttempts.isEmpty()) return
+        firstReadyDebridAttempt(excluding = null)?.let { (attempt, url) ->
+            observeDebridReady(attempt)
+            heldReady = attempt to url
+        }
+    }
+
+    /** The first of the sources sent to debrid (other than [excluding]) that is at 100%, with its link. */
+    private suspend fun firstReadyDebridAttempt(excluding: DebridAttempt?): Pair<DebridAttempt, String>? {
         for (attempt in debridAttempts.toList()) {
+            if (attempt === excluding) continue
             val url = try {
                 debridManager.readyUrlFor(attempt.infoHash, attempt.wanted.fileName, attempt.wanted)
             } catch (cancelled: CancellationException) {
@@ -473,10 +519,52 @@ class PlaybackSessionViewModel @Inject constructor(
                 AppErrors.e("LumeraTorrent", "Checking an earlier debrid source failed", e)
                 null
             }
-            if (url != null) {
-                heldReady = attempt to url
-                return
+            if (url != null) return attempt to url
+        }
+        return null
+    }
+
+    /**
+     * While [waiting] (the current source's debrid download) runs, watches the earlier sources
+     * sent to debrid. The first to reach 100% takes over at once: the wait is cancelled and
+     * [deliver] gets the winner's link, as if the current source had finished. Sources the viewer
+     * left are not in [debridAttempts], so they never win; the losers stay in it and may still
+     * be picked up later.
+     */
+    private fun raceEarlierDebridSources(current: DebridAttempt, waiting: Job, deliver: (String) -> Unit) {
+        debridRaceJob?.cancel()
+        debridRaceJob = viewModelScope.launch {
+            while (waiting.isActive) {
+                delay(DEBRID_RACE_POLL_MS)
+                if (!waiting.isActive) return@launch
+                val (winner, url) = firstReadyDebridAttempt(excluding = current) ?: continue
+                // The look suspended: the wait may have delivered its own link meanwhile.
+                if (!waiting.isActive) return@launch
+                waiting.cancel()
+                if (debridJob === waiting) debridJob = null
+                observeDebridReady(winner)
+                debridAttempts.remove(winner)
+                if (heldReady?.first === winner) heldReady = null
+                adoptDebridSource(winner, url)
+                playbackStatus = "Another source reached 100% in your debrid service first · opening it"
+                torrent.progress = null
+                deliver(url)
+                return@launch
             }
+        }
+    }
+
+    /** Makes [attempt]'s source, now playable at [url], the current one. */
+    private fun adoptDebridSource(attempt: DebridAttempt, url: String) {
+        val stream = attempt.stream ?: return
+        val candidates = pendingSourceSelection?.candidateStreams.orEmpty()
+        // The source it replaces never reached a first frame: its observation is void, and
+        // the winner's was already taken at 100%.
+        startupAttempt = null
+        currentStream = stream.copy(url = url)
+        if (candidates.isNotEmpty()) {
+            pendingSourceSelection = PendingSourceSelection(selectedPlaybackId, stream, candidates)
+            selectedPlayerSources = buildSourcePayload(candidates, stream)
         }
     }
 
@@ -500,18 +588,8 @@ class PlaybackSessionViewModel @Inject constructor(
         torrent.progress = null
         debridJob?.cancel()
         debridJob = null
-        val stream = attempt.stream
-        if (stream != null) {
-            val candidates = pendingSourceSelection?.candidateStreams.orEmpty()
-            // A held source already had a startup attempt. Its background-ready hand-off
-            // is not an independent cold-start measurement.
-            startupAttempt = null
-            currentStream = stream.copy(url = url)
-            if (candidates.isNotEmpty()) {
-                pendingSourceSelection = PendingSourceSelection(selectedPlaybackId, stream, candidates)
-                selectedPlayerSources = buildSourcePayload(candidates, stream)
-            }
-        }
+        // A held source already had its startup measured at 100%; the hand-off is not another.
+        adoptDebridSource(attempt, url)
         selectedVideoUrl = url
         return true
     }
@@ -1185,19 +1263,37 @@ class PlaybackSessionViewModel @Inject constructor(
             if (status == PlaybackDurationStatus.DEBRID_DOWNLOADING && stream != null) {
                 val maxWait = profile?.sourceDebridMaxWaitSeconds ?: 120
                 playbackStatus = "Your debrid service is still downloading this · waiting up to ${maxWait}s"
+                val wanted = wantedFileFor(stream.behaviorHints?.filename.orEmpty())
+                // Tracked like a torrent sent by the app: it can win a race, be raced, and is timed to 100%.
+                val attempt = stream.infoHash?.let { newDebridAttempt(stream, it, wanted) }
+                if (attempt != null) {
+                    debridAttempts.removeAll { it.sameSourceAs(attempt) }
+                    debridAttempts += attempt
+                    raceEarlierDebridSources(attempt, checkNotNull(currentCoroutineContext()[Job])) { url ->
+                        selectedVideoUrl = url
+                    }
+                }
                 val readyUrl = debridManager.awaitPlayableSource(
                     infoHash = stream.infoHash,
                     fileName = stream.behaviorHints?.filename,
                     maxWaitSeconds = maxWait,
-                    wanted = wantedFileFor(stream.behaviorHints?.filename.orEmpty())
+                    wanted = wanted
                 ) { percent ->
                     torrent.progress = TorrentProgress(
                         "Your debrid service is downloading this", progress = percent / 100f, debrid = true
                     )
                 }
+                debridRaceJob?.cancel()
                 torrent.progress = null
                 if (!readyUrl.isNullOrBlank()) {
                     playbackStatus = "Download finished · opening the video"
+                    // 100% is the measurement; the placeholder's frames and the file's are not.
+                    if (attempt != null) {
+                        observeDebridReady(attempt)
+                        debridAttempts.remove(attempt)
+                    } else {
+                        startupAttempt?.let { onStartupOutcome(it.sourceId, true) }
+                    }
                     selectedVideoUrl = readyUrl
                     currentStream = stream.copy(url = readyUrl)
                     return@launch
