@@ -23,7 +23,9 @@ import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.Dispatchers
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.flatMapLatest
@@ -208,6 +210,18 @@ class HomeViewModel @Inject constructor(
         val profileId = rowSortProfileId ?: return
         viewModelScope.launch(Dispatchers.IO) { rowSortStore.save(profileId, rowId, order) }
     }
+
+    private val historyLoaded = MutableStateFlow(false)
+    private val nextUpLoaded = MutableStateFlow(false)
+
+    /**
+     * Whether Continue Watching's two sources (history, next up) have each reported once for the
+     * screen on show. Rows load from a cache and are ready before they do, so focus must wait for
+     * this or it settles on the first catalog row and never moves to Continue Watching.
+     */
+    val continueWatchingReady: StateFlow<Boolean> =
+        combine(historyLoaded, nextUpLoaded) { history, nextUp -> history && nextUp }
+            .stateIn(viewModelScope, SharingStarted.Eagerly, false)
 
     private val _hideWatchedRows = MutableStateFlow<Map<String, Boolean>>(emptyMap())
 
@@ -1780,6 +1794,9 @@ class HomeViewModel @Inject constructor(
             // Remove legacy fake history at the source (including currently active
             // profiles), not merely from the UI. The profile lock prevents cleanup
             // accidentally touching another profile during rapid switching.
+            // Only Home has a Continue Watching row; the other screens are ready at once.
+            historyLoaded.value = screenName != "home"
+            nextUpLoaded.value = screenName != "home"
             if (screenName == "home") {
                 profileConfigurationManager.withActiveProfileRuntime(currentProfileId) {
                     dao.pruneUnplayedHistory()
@@ -1787,6 +1804,7 @@ class HomeViewModel @Inject constructor(
                 launch {
                     dao.getWatchHistory().collect { history ->
                         _state.update { it.copy(history = history) }
+                        historyLoaded.value = true
                     }
                 }
                 // Rebuilt when the recent played titles, the row counts or a thumbs vote
@@ -1818,6 +1836,7 @@ class HomeViewModel @Inject constructor(
                 launch {
                     dao.getActiveSeriesNextUp(currentProfileId).collect { nextUp ->
                         _state.update { it.copy(seriesNextUp = nextUp) }
+                        nextUpLoaded.value = true
                     }
                 }
             } else {

@@ -144,6 +144,7 @@ fun HomeScreen(
         viewModel.displayState(tab, currentProfile?.id)
     }
     val state by displayFlow.collectAsStateWithLifecycle()
+    val continueWatchingReady by viewModel.continueWatchingReady.collectAsStateWithLifecycle()
     // The remembered card is its own flow: a focus move must not re-emit the rows.
     val rememberedFocusKey by viewModel.lastFocusedKey.collectAsStateWithLifecycle()
     val personalRowSettings by viewModel.personalRowSettings.collectAsStateWithLifecycle()
@@ -299,6 +300,7 @@ fun HomeScreen(
                     startPadding = startPadding,
                     isTopNav = isTopNav,
                     state = displayState,
+                    continueWatchingReady = continueWatchingReady,
                     onMovieClick = onMovieClick,
                     onViewMore = onViewMore,
                     onHubClick = { hubItem ->
@@ -332,6 +334,7 @@ fun HomeScreen(
                     startPadding = startPadding,
                     isTopNav = isTopNav,
                     state = displayState,
+                    continueWatchingReady = continueWatchingReady,
                     heroItems = heroItems,
                     heroAutoScrollSeconds = heroConfig.autoScrollSeconds,
                     onMovieClick = onMovieClick,
@@ -363,6 +366,26 @@ fun HomeScreen(
         } // CompositionLocalProvider
     }
 }
+}
+
+/** How long focus waits for Continue Watching's data before it gives up and settles anyway. */
+internal const val CONTINUE_WATCHING_FOCUS_WAIT_MS = 2_000L
+
+/**
+ * Whether the screen may place focus yet. Rows come from a cache and are ready before watch
+ * history and next-up have reported; focusing then lands on the first catalog row ("New") and
+ * stays there when Continue Watching appears above it. Waits for [ready], at most
+ * [CONTINUE_WATCHING_FOCUS_WAIT_MS], so a source that never reports cannot leave the screen
+ * without focus.
+ */
+@Composable
+internal fun rememberContinueWatchingFocusGate(ready: Boolean, screen: String?): Boolean {
+    var waited by remember(screen) { mutableStateOf(false) }
+    LaunchedEffect(screen) {
+        delay(CONTINUE_WATCHING_FOCUS_WAIT_MS)
+        waited = true
+    }
+    return ready || waited
 }
 
 /** Restore a row's portrait geometry only for its actual focus owner. */
@@ -426,7 +449,8 @@ fun CinematicLayout(
     // Persistent layout: rows stay landscape and the focused card's art, details and trailer
     // fill a fixed Hero-sized preview above them, instead of expanding inline.
     persistentPreview: Boolean = false,
-    previewSeed: MetaItem? = null
+    previewSeed: MetaItem? = null,
+    continueWatchingReady: Boolean = true
 ) {
     // Focused title and the one after it in its row (for trailer preloading / auto-advance).
     var previewFocus by remember(state.loadedScreen) { mutableStateOf<Pair<MetaItem, MetaItem?>?>(null) }
@@ -540,10 +564,11 @@ fun CinematicLayout(
     val firstRowPivotRequester = remember { FocusRequester() }
     val heroReturnRequester = remember { FocusRequester() }
 
+    val focusGateOpen = rememberContinueWatchingFocusGate(continueWatchingReady, state.loadedScreen)
     RestoreFocusOnResume(
         memory = focusMemory,
         fallback = entryRequester,
-        enabled = heroItems.isNotEmpty() || historyItems.isNotEmpty() || visibleMixedRows.isNotEmpty(),
+        enabled = focusGateOpen && (heroItems.isNotEmpty() || historyItems.isNotEmpty() || visibleMixedRows.isNotEmpty()),
         neighbour = { resolveHomeFocusNeighbour(it, focusMemory.registeredKeys) }
     )
 
@@ -1446,7 +1471,8 @@ fun SimpleLayout(
     onScrollPositionChange: (String, Pair<Int, Int>) -> Unit,
     onVerticalScrollChange: (Pair<Int, Int>) -> Unit,
     onHeroItemVisible: (MetaItem) -> Unit,
-    isLandscapeContinueWatching: Boolean = false
+    isLandscapeContinueWatching: Boolean = false,
+    continueWatchingReady: Boolean = true
 ) {
     // Stable key: only rebuild when items/order/watched-state change, not when images update
     val historyKey = remember(state.history) {
@@ -1504,10 +1530,11 @@ fun SimpleLayout(
 
     // Focus the remembered item (entryRequester follows it) once there is something to focus:
     // on resume, and again if a refresh takes the focused card away.
+    val focusGateOpen = rememberContinueWatchingFocusGate(continueWatchingReady, state.loadedScreen)
     RestoreFocusOnResume(
         memory = focusMemory,
         fallback = entryRequester,
-        enabled = state.rows.isNotEmpty() || historyItems.isNotEmpty(),
+        enabled = focusGateOpen && (state.rows.isNotEmpty() || historyItems.isNotEmpty()),
         neighbour = { resolveHomeFocusNeighbour(it, focusMemory.registeredKeys) }
     )
 
