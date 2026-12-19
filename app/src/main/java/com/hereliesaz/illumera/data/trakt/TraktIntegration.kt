@@ -5,6 +5,7 @@ import com.hereliesaz.illumera.data.model.trakt.TraktSyncItem
 import com.hereliesaz.illumera.data.model.trakt.TraktSyncRequest
 import com.hereliesaz.illumera.data.profile.ProfileConfigurationManager
 import com.hereliesaz.illumera.data.remote.TraktSyncApiService
+import com.hereliesaz.illumera.data.taste.baseTitleId
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -31,7 +32,8 @@ class TraktIntegration @Inject constructor(
     private val profileConfigurationManager: ProfileConfigurationManager,
     private val historyOutbox: TraktHistoryOutbox,
     private val watchlistPending: TraktWatchlistPendingStore,
-    private val pendingChanges: TraktPendingChangeStore
+    private val pendingChanges: TraktPendingChangeStore,
+    private val hiddenTitles: com.hereliesaz.illumera.data.taste.HiddenTitlesStore
 ) {
     private val _status = MutableStateFlow(TraktSyncStatus())
     val status: StateFlow<TraktSyncStatus> = _status.asStateFlow()
@@ -75,6 +77,55 @@ class TraktIntegration @Inject constructor(
         return ok
     }
 
+    /**
+     * The card menu's "Hide title": sends the hide of every id the title is known by that Trakt
+     * understands (IMDb and TMDB; episodes already map to their show) to
+     * `users/hidden/recommendations`, queued and retried like a Dislike. Records provenance so a
+     * later removal on Trakt un-hides the title here. Returns false when nothing was recorded
+     * (no account, or no Trakt-identifiable id), leaving the hide purely local.
+     */
+    suspend fun hideTitle(ids: Collection<String>, type: String): Boolean {
+        if (traktAuthManager.getAccessToken() == null) return false
+        val profile = profileConfigurationManager.getLastActiveProfileId() ?: return false
+        val targets = ids.map(::baseTitleId)
+            .filter { it.isNotBlank() && traktIdsFor(it) != null }.distinct()
+        if (targets.isEmpty()) return false
+        for (id in targets) {
+            pendingChanges.mark(
+                profile, TraktPendingChangeStore.Kind.HIDDEN, id, type, TraktPendingChangeStore.Op.ADD
+            )
+        }
+        hiddenTitles.markSynced(targets)
+        for (id in targets) {
+            if (sendHidden(id, type, true)) pendingChanges.clear(profile, TraktPendingChangeStore.Kind.HIDDEN, id)
+        }
+        return true
+    }
+
+    /**
+     * The Library's Unhide: queues the removal of every id the title is known by from
+     * `users/hidden/recommendations` (POST users/hidden/recommendations/remove), retried by
+     * [drainPending]. The pending mark also keeps a Trakt-hidden import from re-hiding the title
+     * meanwhile. Returns false when nothing was recorded (no account / no Trakt-identifiable id);
+     * the caller has already removed the local hide.
+     */
+    suspend fun unhideTitle(ids: Collection<String>, type: String): Boolean {
+        if (traktAuthManager.getAccessToken() == null) return false
+        val profile = profileConfigurationManager.getLastActiveProfileId() ?: return false
+        val targets = ids.map(::baseTitleId)
+            .filter { it.isNotBlank() && traktIdsFor(it) != null }.distinct()
+        if (targets.isEmpty()) return false
+        for (id in targets) {
+            pendingChanges.mark(
+                profile, TraktPendingChangeStore.Kind.HIDDEN, id, type, TraktPendingChangeStore.Op.REMOVE
+            )
+        }
+        for (id in targets) {
+            if (sendHidden(id, type, false)) pendingChanges.clear(profile, TraktPendingChangeStore.Kind.HIDDEN, id)
+        }
+        return true
+    }
+
     /** Ids with an unconfirmed hidden change, so a Trakt-hidden import never undoes them. */
     fun pendingHiddenIds(profileId: Int): Set<String> =
         pendingChanges.pending(profileId, TraktPendingChangeStore.Kind.HIDDEN).map { it.id }.toSet()
@@ -108,6 +159,8 @@ class TraktIntegration @Inject constructor(
         watchlistPending.clearProfile(profileId)
         pendingChanges.clearProfile(profileId)
         traktSyncManager.resetActivityState()
+        // Local hides stay; they just stop being tied to the account that is gone.
+        hiddenTitles.forgetSyncProvenance(profileId)
         _status.value = TraktSyncStatus()
     }
 

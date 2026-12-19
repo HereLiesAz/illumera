@@ -9,6 +9,8 @@ import com.hereliesaz.illumera.data.model.trakt.TraktSyncRequest
 import com.hereliesaz.illumera.data.recommend.TasteProfile
 import com.hereliesaz.illumera.data.recommend.TraktSignalStore
 import com.hereliesaz.illumera.data.remote.TraktSyncApiService
+import com.hereliesaz.illumera.data.taste.HiddenTitlesStore
+import com.hereliesaz.illumera.data.taste.RemoteHidden
 import com.hereliesaz.illumera.data.taste.Taste
 import com.hereliesaz.illumera.data.taste.TasteStore
 import kotlinx.coroutines.CancellationException
@@ -33,7 +35,9 @@ class TraktSignalSyncer @Inject constructor(
     private val tasteStore: TasteStore,
     private val outbox: TraktRatingOutbox,
     private val settings: TraktRatingSettings,
-    private val authManager: TraktAuthManager
+    private val authManager: TraktAuthManager,
+    private val hiddenTitles: HiddenTitlesStore,
+    private val pendingChanges: TraktPendingChangeStore
 ) {
     /** Syncs every signal whose last_activities timestamp moved; true if any fetch ran. */
     suspend fun syncChanged(profileId: Int, activities: TraktLastActivities): Boolean {
@@ -143,10 +147,16 @@ class TraktSignalSyncer @Inject constructor(
 
     suspend fun syncHidden(profileId: Int): Boolean {
         val bySection = linkedMapOf<String, List<Pair<TraktHiddenItem, String>>>()
+        // The recommendations list also drives the app's own hides, so an unreadable or
+        // truncated read must not look like "everything was un-hidden".
+        var recommendationsComplete = true
         for ((section, type) in HIDDEN_QUERIES) {
-            val items = fetchPaged(MAX_HIDDEN_PAGES) { page -> api.getHidden(section, type, page) }
-                ?: return false
-            bySection[section] = (bySection[section].orEmpty()) + items.map { it to type }
+            val recommendations = section == "recommendations"
+            val items = fetchPaged(MAX_HIDDEN_PAGES, lenient = !recommendations) { page -> api.getHidden(section, type, page) }
+            if (items == null && recommendations) recommendationsComplete = false
+            if (items == null && !recommendations) return false
+            if (items != null && recommendations && items.size >= MAX_HIDDEN_PAGES * PAGE_SIZE) recommendationsComplete = false
+            bySection[section] = (bySection[section].orEmpty()) + items.orEmpty().map { it to type }
         }
         store.update(profileId) { e ->
             e.mapAll { it.copy(hidden = emptySet()) }
@@ -161,6 +171,20 @@ class TraktSignalSyncer @Inject constructor(
                 }
             }
         }
+        // Two-way: what the account hides (recommendations) is hidden in the app too, and a
+        // title it un-hid is un-hidden here when the app had learned or sent that hide.
+        val remote = bySection["recommendations"].orEmpty().mapNotNull { (item, _) ->
+            val ids = localIdsFor(item.movie?.ids ?: item.show?.ids)
+            if (ids.isEmpty()) null
+            else RemoteHidden(ids, if (item.movie != null) "movie" else "series", item.movie?.title ?: item.show?.title)
+        }
+        hiddenTitles.applyRemote(
+            profileId,
+            remote,
+            pending = pendingChanges.pending(profileId, TraktPendingChangeStore.Kind.HIDDEN).map { it.id }.toSet(),
+            disliked = tasteStore.entries.value.values.filter { it.taste == Taste.DISLIKE }.map { it.id }.toSet(),
+            complete = recommendationsComplete
+        )
         return true
     }
 
@@ -278,13 +302,17 @@ class TraktSignalSyncer @Inject constructor(
      * A 4xx other than 429 on the first page reads as an empty section (the section or type
      * isn't offered); any other failure returns null so the cursor doesn't advance.
      */
-    private suspend fun <T> fetchPaged(maxPages: Int, call: suspend (Int) -> Response<List<T>>): List<T>? = try {
+    private suspend fun <T> fetchPaged(
+        maxPages: Int,
+        lenient: Boolean = true,
+        call: suspend (Int) -> Response<List<T>>
+    ): List<T>? = try {
         val out = mutableListOf<T>()
         var page = 1
         while (page <= maxPages) {
             val response = TraktRateLimiter.withRetry { call(page) }
             if (!response.isSuccessful) {
-                if (page == 1 && response.code() in 400..499 && response.code() != 429) return emptyList()
+                if (lenient && page == 1 && response.code() in 400..499 && response.code() != 429) return emptyList()
                 return null
             }
             val body = response.body().orEmpty()

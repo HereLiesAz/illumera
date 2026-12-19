@@ -726,17 +726,27 @@ class TraktSyncManager @Inject constructor(
                     // clearing or paging out a paused item must never delete local history.
                 }
 
-                // 5. Trakt /sync/playback reports ONLY a percentage, without a
-                // measured movie/episode runtime. Inserting fabricated 0/0 history
-                // made untouched-looking titles appear in Continue Watching and
-                // poisoned personal recommendations. Never manufacture a playback
-                // position or a watch-history row from percentage-only data.
-                //
-                // Authenticated Trakt playback remains authoritative above when
-                // reconciling local scrobbled progress. Once the user actually plays
-                // a title here, PlayerViewModel persists the measured milliseconds.
-                Log.i(TAG, "Playback sync: markedWatched=$markedWatched; " +
-                    "no unmeasured remote playback placeholders imported")
+                // 5. Playback started on another device. Trakt reports a percentage; with the
+                // runtime (extended=full) it becomes a measured position. Entries without a runtime
+                // are skipped, so no 0/0 placeholder ever reaches Continue Watching, and the merge
+                // never overwrites newer local progress, watched rows, dismissals or unwatch marks.
+                val activeProfile = profileId
+                var imported = 0
+                if (activeProfile != null) {
+                    val incoming = traktPlayback.mapNotNull { item ->
+                        // No pause time = no way to tell whether it is newer than local progress.
+                        val pausedAt = item.pausedAt?.let { parseIsoTimestamp(it) } ?: return@mapNotNull null
+                        traktPlaybackEntry(item, pausedAt)
+                    }
+                    val blocked = pendingDeletes.toSet() + pendingChanges
+                        .pending(activeProfile, TraktPendingChangeStore.Kind.PLAYBACK_DELETE).map { it.id }
+                    val tombstones = dao.getHistoryTombstones(activeProfile).associate { it.itemId to it.deletedAt }
+                    val writes = mergeTraktPlayback(dao.getAllWatchHistoryOnce(), incoming, blocked, tombstones)
+                        .filter { it.id !in pendingDeletes }
+                    if (writes.isNotEmpty()) dao.upsertHistoryItems(writes)
+                    imported = writes.size
+                }
+                Log.i(TAG, "Playback sync: markedWatched=$markedWatched, imported=$imported")
                 true
             } catch (cancelled: CancellationException) {
                 throw cancelled
@@ -1192,7 +1202,8 @@ class TraktSyncManager @Inject constructor(
                     type = type,
                     title = title,
                     poster = null,
-                    addedAt = System.currentTimeMillis()
+                    // Trakt's own listed_at, so "Recently added" is right on a fresh device too.
+                    addedAt = item.listedAt?.let { parseIsoTimestamp(it) } ?: System.currentTimeMillis()
                 )
             )
         }

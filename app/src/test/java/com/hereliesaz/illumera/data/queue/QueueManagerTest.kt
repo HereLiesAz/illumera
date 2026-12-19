@@ -280,6 +280,27 @@ class QueueManagerTest {
     }
 
     @Test
+    fun signedOutSuggestionsComeFromPublicTrendingAndNeverCallTheAccount() = runTest {
+        val traktApi = mockk<TraktSyncApiService>(relaxed = true)
+        val auth = mockk<com.hereliesaz.illumera.data.trakt.TraktAuthManager>(relaxed = true)
+        every { auth.getAccessToken() } returns null
+        val publicRepo = mockk<com.hereliesaz.illumera.data.trakt.TraktPublicRepository>(relaxed = true)
+        coEvery { publicRepo.trending("movie", any()) } returns listOf(
+            com.hereliesaz.illumera.data.trakt.TraktTitle(
+                "movie", "Public Hit", 2024, com.hereliesaz.illumera.data.model.trakt.TraktIds(imdb = "tt7777777")
+            )
+        )
+        val queue = newManager(traktApi = traktApi, traktAuth = auth, traktPublic = publicRepo)
+        queue.setEnabled(true)
+
+        queue.refreshSuggestions()
+
+        assertTrue(queue.state.value.suggestions.any { it.id == "tt7777777" })
+        io.mockk.coVerify(exactly = 0) { traktApi.getMovieRecommendations(any(), any(), any(), any()) }
+        io.mockk.coVerify(exactly = 0) { traktApi.getWatchedMovies() }
+    }
+
+    @Test
     fun cancelledSuggestionRefreshPropagatesAndClearsRefreshingState() = runTest {
         val traktApi = mockk<TraktSyncApiService>(relaxed = true)
         coEvery { traktApi.getMovieRecommendations(any()) } throws
@@ -434,7 +455,9 @@ class QueueManagerTest {
     private fun newManager(
         addonDao: AddonDao = mockk(relaxed = true),
         traktApi: TraktSyncApiService = mockk(relaxed = true),
-        repository: AddonRepository = mockk(relaxed = true)
+        repository: AddonRepository = mockk(relaxed = true),
+        traktAuth: com.hereliesaz.illumera.data.trakt.TraktAuthManager = mockk(relaxed = true),
+        traktPublic: com.hereliesaz.illumera.data.trakt.TraktPublicRepository = mockk(relaxed = true)
     ): QueueManager {
         val taste = mockk<TasteStore> {
             every { tasteOf(*anyVararg()) } returns null
@@ -446,6 +469,8 @@ class QueueManagerTest {
             context = context,
             addonDao = addonDao,
             traktApi = traktApi,
+            traktAuthManager = traktAuth,
+            traktPublic = traktPublic,
             repository = repository,
             profileConfigurationManager = profileManager,
             tasteStore = taste,

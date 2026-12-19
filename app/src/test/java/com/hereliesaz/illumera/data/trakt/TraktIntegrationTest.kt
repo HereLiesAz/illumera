@@ -31,6 +31,7 @@ class TraktIntegrationTest {
     private lateinit var pending: TraktPendingChangeStore
     private lateinit var outbox: TraktHistoryOutbox
     private lateinit var watchlistPending: TraktWatchlistPendingStore
+    private lateinit var hidden: com.hereliesaz.illumera.data.taste.HiddenTitlesStore
     private lateinit var integration: TraktIntegration
 
     @Before
@@ -48,7 +49,8 @@ class TraktIntegrationTest {
         pending = TraktPendingChangeStore(context)
         outbox = TraktHistoryOutbox(context)
         watchlistPending = TraktWatchlistPendingStore(context)
-        integration = TraktIntegration(sync, auth, api, profiles, outbox, watchlistPending, pending)
+        hidden = mockk(relaxed = true)
+        integration = TraktIntegration(sync, auth, api, profiles, outbox, watchlistPending, pending, hidden)
     }
 
     private fun ok() = Response.success(TraktSyncResponse(null, null, null, null))
@@ -157,5 +159,18 @@ class TraktIntegrationTest {
         integration.recordSync("Trakt history: timeout")
         assertEquals(at, integration.status.value.lastSuccessAtMs)
         assertEquals("Trakt history: timeout", integration.status.value.lastError)
+    }
+
+    @Test
+    fun unhideQueuesAndSendsRecommendationsRemoval() = runTest {
+        val section = slot<String>()
+        coEvery { api.removeHiddenItems(capture(section), any()) } returns err(500)
+
+        assertTrue(integration.unhideTitle(listOf("tt1", "tmdb:5"), "movie"))
+
+        assertEquals("recommendations", section.captured)
+        // The failed removal stays queued so a Trakt-hidden import never re-hides the title.
+        assertTrue(integration.pendingHiddenIds(1).containsAll(listOf("tt1", "tmdb:5")))
+        assertEquals(TraktPendingChangeStore.Op.REMOVE, pending.pending(1).first().op)
     }
 }

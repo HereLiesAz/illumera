@@ -95,7 +95,18 @@ class TitleRemovalService @Inject constructor(
     val hiddenIds get() = hiddenTitles.ids
 
     /** Hides the title from this profile's rows, search and suggestions. */
-    fun hide(ids: Collection<String>) = hiddenTitles.hide(ids)
+    fun hide(ids: Collection<String>, type: String = "movie", title: String? = null, poster: String? = null) =
+        hiddenTitles.hide(ids, type, title, poster)
+
+    /** The active profile's hidden entries, for the Library's Hidden filter. */
+    val hiddenEntries get() = hiddenTitles.entries
+
+    /** Un-hides the title under every alias of [ids]. */
+    fun unhide(ids: Collection<String>) = hiddenTitles.unhide(ids)
+
+    /** Caches art resolved for an older hide that had no name or poster. */
+    fun rememberHiddenArt(key: String, title: String?, poster: String?) =
+        hiddenTitles.rememberArt(key, title, poster)
 
     private suspend fun historyRows(canonicalId: String, type: String) =
         if (type == "movie") listOfNotNull(dao.getHistoryItem(canonicalId))

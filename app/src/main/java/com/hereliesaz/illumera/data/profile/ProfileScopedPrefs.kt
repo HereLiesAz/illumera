@@ -58,8 +58,9 @@ object ProfileScopedPrefs {
         // Whether Love/Like/Don't like are sent to Trakt as ratings ("p<id>").
         scope("illumera_trakt_rating_sync", ForkCategory.SETTINGS, "p", ""),
         scope("illumera_auto_played", ForkCategory.TASTE, "[pc]", ""),
-        // Hidden titles and Continue Watching dismissals: both key by "p<id>".
-        scope("illumera_hidden_titles", ForkCategory.TASTE, "p", ""),
+        // Hidden titles ("p<id>" ids, "p<id>_entries" names and sync provenance) and Continue
+        // Watching dismissals ("p<id>").
+        scope("illumera_hidden_titles", ForkCategory.TASTE, "p", "(?:_.*)?"),
         scope("illumera_cw_dismissals", ForkCategory.TASTE, "p", ""),
         // Local sync bookkeeping: never copied (a fork must re-merge against the account
         // itself), but erased with the profile.

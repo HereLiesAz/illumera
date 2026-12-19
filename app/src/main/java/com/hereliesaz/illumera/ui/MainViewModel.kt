@@ -33,7 +33,9 @@ class MainViewModel @Inject constructor(
     private val queueManager: QueueManager,
     private val wutchManager: WutchManager,
     private val traktIntegration: com.hereliesaz.illumera.data.trakt.TraktIntegration,
-    private val stremioLibrarySyncManager: com.hereliesaz.illumera.data.auth.StremioLibrarySyncManager
+    private val stremioLibrarySyncManager: com.hereliesaz.illumera.data.auth.StremioLibrarySyncManager,
+    // New-episode badge / air dates for Continue Watching, signed in (my calendar) or out (public).
+    private val traktCalendarSync: com.hereliesaz.illumera.data.trakt.TraktCalendarSync
 ) : ViewModel() {
 
     private val _activeProfile = MutableStateFlow<ProfileEntity?>(null)
@@ -56,6 +58,8 @@ class MainViewModel @Inject constructor(
             // changes made in another Stremio app appear without opening Settings.
             if (activeProfileId != null) {
                 viewModelScope.launch(Dispatchers.IO) { stremioLibrarySyncManager.syncLibrary() }
+                // Works signed out too (public calendar); throttled inside.
+                viewModelScope.launch(Dispatchers.IO) { traktCalendarSync.refresh() }
             }
             if (activeProfileId == null || traktSyncJob?.isActive != true) return
             viewModelScope.launch(Dispatchers.IO) {
@@ -99,6 +103,8 @@ class MainViewModel @Inject constructor(
             traktAuthManager.refreshConnectionState()
             traktSyncManager.resetActivityState()
             startTraktPeriodicSync()
+            // Signed out there is no poll loop: the public calendar is read once per login.
+            launch(Dispatchers.IO) { traktCalendarSync.refresh(force = true) }
 
             // wutch.tv: bring its watchlist, part-watched titles and next episodes in
             wutchManager.refreshConnectionState()
@@ -141,6 +147,7 @@ class MainViewModel @Inject constructor(
                 // Re-send collection / hidden changes Trakt hasn't confirmed, then the activity check.
                 traktIntegration.drainPending()
                 traktSyncManager.checkAndSync()
+                traktCalendarSync.refresh()
             }
         }
     }

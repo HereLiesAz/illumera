@@ -311,6 +311,7 @@ class SearchViewModelTest {
 
     private fun newViewModel() = SearchViewModel(
         repository, dao, profileManager, torrentClaw,
-        io.mockk.mockk<com.hereliesaz.illumera.data.taste.HiddenTitlesStore>(relaxed = true)
+        io.mockk.mockk<com.hereliesaz.illumera.data.taste.HiddenTitlesStore>(relaxed = true),
+        io.mockk.mockk<com.hereliesaz.illumera.data.trakt.TraktPublicRepository>(relaxed = true)
     )
 }

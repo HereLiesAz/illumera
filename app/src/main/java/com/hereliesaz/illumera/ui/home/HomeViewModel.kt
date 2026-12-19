@@ -165,20 +165,37 @@ class HomeViewModel @Inject constructor(
         super.onCleared()
     }
 
-    /** Thumbs up on a personal row's header: favor its seed title. */
-    fun approveSeed(seedId: String) = personalRowPrefs.approve(seedId)
+    /**
+     * Thumbs up on a personal row's header. The vote is the Like verdict (see [SeedVerdict]): the
+     * returned verdict, when [SeedVerdict.change], is what the caller writes through the card
+     * menu's rating path (local taste + Trakt rating, queued on failure).
+     */
+    fun approveSeed(seedId: String): com.hereliesaz.illumera.data.recommend.SeedVerdict {
+        val was = seedId in approvedSeeds.value
+        val verdict = com.hereliesaz.illumera.data.recommend.SeedVerdict.onApprove(was, tasteStore.tasteOf(seedId))
+        personalRowPrefs.setApproved(seedId, verdict.approved)
+        return verdict
+    }
 
     /**
-     * Thumbs down: never seed from this title again. The row leaves at once; the rebuild
-     * (from cached seed results) fills its place.
+     * Thumbs down: the Don't like verdict, so never seed from (or suggest) this title again. The row
+     * leaves at once; the rebuild (from cached seed results) fills its place.
      */
-    fun rejectSeed(seedId: String) {
+    fun rejectSeed(seedId: String): com.hereliesaz.illumera.data.recommend.SeedVerdict {
         _state.update { s ->
             s.copy(personalRows = s.personalRows.filterNot {
                 com.hereliesaz.illumera.data.recommend.PersonalRowPrefs.seedOf(it.id) == seedId
             })
         }
         personalRowPrefs.reject(seedId)
+        return com.hereliesaz.illumera.data.recommend.SeedVerdict.onReject(tasteStore.tasteOf(seedId))
+    }
+
+    /** Seeds shown as thumbed up: local votes plus Like / Love verdicts (incl. those pulled from Trakt). */
+    val approvedSeeds: StateFlow<Set<String>> by lazy {
+        kotlinx.coroutines.flow.combine(personalRowPrefs.settings, tasteStore.entries) { settings, tastes ->
+            com.hereliesaz.illumera.data.recommend.SeedVerdict.approvedSeeds(settings.approved, tastes)
+        }.stateIn(viewModelScope, kotlinx.coroutines.flow.SharingStarted.Eagerly, emptySet())
     }
 
     /** Row counts and thumbs votes, for the personal rows' header controls. */

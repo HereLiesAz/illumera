@@ -43,6 +43,7 @@ import com.hereliesaz.illumera.data.profile.ProfileConfigurationManager
 import com.hereliesaz.illumera.data.repository.AddonRepository
 import com.hereliesaz.illumera.data.taste.Taste
 import com.hereliesaz.illumera.data.taste.TasteStore
+import com.hereliesaz.illumera.data.taste.hidesId
 import com.hereliesaz.illumera.data.taste.TitleRemovalService
 import com.hereliesaz.illumera.data.trakt.TraktSyncManager
 import com.hereliesaz.illumera.data.trakt.traktIdsFor
@@ -311,9 +312,13 @@ class MediaActionsViewModel @Inject constructor(
                             null
                         }
                     }
-                    titleRemovalService.hide(
-                        ids + listOfNotNull(tmdbId?.removePrefix("tmdb:")?.let { "tmdb:$it" }, imdbAlias)
+                    val hideIds = ids + listOfNotNull(
+                        resolved.canonicalId, tmdbId?.removePrefix("tmdb:")?.let { "tmdb:$it" }, imdbAlias
                     )
+                    titleRemovalService.hide(hideIds, type, resolved.title, resolved.poster)
+                    // Also hidden on the account when one is connected (queued, retried), so the
+                    // account can undo it; episodes map to their show and never get here.
+                    if (target.type != "episode") traktIntegration.hideTitle(hideIds, type)
                 }
                 is RemoveContext.Custom -> Unit
             }
@@ -365,7 +370,10 @@ class MediaActionsViewModel @Inject constructor(
                 if (resolved.traktAvailable) {
                     if (taste == Taste.DISLIKE) {
                         traktIntegration.setHiddenFromRecommendations(resolved.canonicalId, resolved.type, true)
-                    } else if (previousTaste == Taste.DISLIKE) {
+                    } else if (previousTaste == Taste.DISLIKE &&
+                        // A title also hidden with "Remove" stays hidden on the account.
+                        !titleRemovalService.hiddenIds.value.hidesId(resolved.canonicalId)
+                    ) {
                         traktIntegration.setHiddenFromRecommendations(resolved.canonicalId, resolved.type, false)
                     }
                 }

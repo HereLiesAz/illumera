@@ -119,11 +119,57 @@ class TraktAuthInterceptorTest {
         coVerify(exactly = 0) { authManager.refreshAccessToken() }
     }
 
-    private fun executeRequest(): Int {
+    @Test
+    fun publicRequestSignedOutCarriesOnlyTheClientIdAndNeverRefreshes() {
+        every { authManager.getAccessToken() } returns null
+        every { authManager.needsRefresh } returns false
+        server.enqueue(MockResponse().setResponseCode(200))
+
+        executeRequest("/movies/trending")
+
+        val request = server.takeRequest()
+        assertEquals(BuildConfig.TRAKT_CLIENT_ID, request.getHeader("trakt-api-key"))
+        assertEquals("2", request.getHeader("trakt-api-version"))
+        assertNull(request.getHeader("Authorization"))
+        coVerify(exactly = 0) { authManager.refreshAccessToken() }
+    }
+
+    @Test
+    fun publicRequestSignedInSendsNoTokenAndAnExpiredTokenCannotRaiseReauth() {
+        every { authManager.getAccessToken() } returns "stale"
+        every { authManager.needsRefresh } returns true
+        server.enqueue(MockResponse().setResponseCode(401))
+
+        val code = executeRequest("/shows/tt0903747/related")
+
+        assertEquals(401, code)
+        assertNull(server.takeRequest().getHeader("Authorization"))
+        assertEquals(1, server.requestCount)
+        coVerify(exactly = 0) { authManager.refreshAccessToken() }
+    }
+
+    @Test
+    fun userBoundPathsAreNotPublic() {
+        fun pub(path: String, method: String = "GET") = TraktPublicPaths.isPublic(
+            Request.Builder().url("https://api.trakt.tv$path").method(method, if (method == "GET") null else okhttp3.RequestBody.create(null, "")).build()
+        )
+        listOf(
+            "/movies/trending", "/shows/popular", "/movies/anticipated", "/movies/boxoffice",
+            "/shows/recommended/weekly", "/movies/played/all", "/movies/tt1/related", "/shows/123/ratings",
+            "/calendars/all/shows/2026-01-01/14", "/genres/movies", "/shows/tt1", "/search/tmdb/550"
+        ).forEach { assertEquals(it, true, pub(it)) }
+        listOf(
+            "/recommendations/movies", "/sync/watched/shows", "/calendars/my/shows/2026-01-01/7",
+            "/shows/tt1/progress/watched", "/users/hidden/recommendations", "/sync/ratings/movies"
+        ).forEach { assertEquals(it, false, pub(it)) }
+        assertEquals(false, pub("/movies/trending", "POST"))
+    }
+
+    private fun executeRequest(path: String = "/sync"): Int {
         val client = OkHttpClient.Builder()
             .addInterceptor(TraktAuthInterceptor(authManager))
             .build()
-        val request = Request.Builder().url(server.url("/sync")).build()
+        val request = Request.Builder().url(server.url(path)).build()
         return client.newCall(request).execute().use { it.code }
     }
 }

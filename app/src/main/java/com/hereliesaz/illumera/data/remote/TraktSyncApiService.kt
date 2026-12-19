@@ -107,6 +107,15 @@ interface TraktSyncApiService {
         @Query("limit") limit: Int = 20
     ): Response<List<TraktShow>>
 
+    // ── Calendar (the account's shows; signed-out callers use TraktPublicRepository.calendarShows) ──
+
+    /** [start] is yyyy-MM-dd; [days] at most 33. */
+    @GET("calendars/my/shows/{start}/{days}")
+    suspend fun getMyCalendarShows(
+        @Path("start") start: String,
+        @Path("days") days: Int
+    ): Response<List<com.hereliesaz.illumera.data.model.trakt.TraktCalendarEntry>>
+
     // ── Watchlist ──
 
     @GET("sync/watchlist")
@@ -161,7 +170,10 @@ interface TraktSyncApiService {
     // ── Playback Progress (Continue Watching) ──
 
     @GET("sync/playback")
-    suspend fun getPlaybackProgress(): Response<List<TraktPlaybackItem>>
+    suspend fun getPlaybackProgress(
+        // `full` adds the runtime that turns Trakt's percentage into a resume position.
+        @Query("extended") extended: String? = "full"
+    ): Response<List<TraktPlaybackItem>>
 
     @DELETE("sync/playback/{id}")
     suspend fun deletePlaybackItem(

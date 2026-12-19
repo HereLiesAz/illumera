@@ -135,6 +135,7 @@ fun HomeScreen(
     entryRequester: FocusRequester,
     drawerRequester: FocusRequester,
     viewModel: HomeViewModel = hiltViewModel(),
+    mediaActions: com.hereliesaz.illumera.ui.components.MediaActionsViewModel = hiltViewModel(),
     currentProfile: ProfileEntity?,
     onMovieClick: (MetaItem) -> Unit,
     onViewMore: (String, List<MetaItem>, String) -> Unit = { _, _, _ -> }
@@ -149,9 +150,22 @@ fun HomeScreen(
     // The remembered card is its own flow: a focus move must not re-emit the rows.
     val rememberedFocusKey by viewModel.lastFocusedKey.collectAsStateWithLifecycle()
     val personalRowSettings by viewModel.personalRowSettings.collectAsStateWithLifecycle()
-    val seedVotes = remember(tab, personalRowSettings.approved, viewModel) {
+    val approvedSeeds by viewModel.approvedSeeds.collectAsStateWithLifecycle()
+    val seedVotes = remember(tab, approvedSeeds, viewModel, mediaActions) {
         if (tab != DashboardTab.HOME) null
-        else SeedVotes(personalRowSettings.approved, viewModel::approveSeed, viewModel::rejectSeed)
+        else SeedVotes(
+            approvedSeeds,
+            onApprove = { seed, type, title ->
+                // A thumbs vote is a Like / Don't like verdict: the card menu's rating path writes
+                // the local taste and the Trakt rating (queued on failure).
+                val verdict = viewModel.approveSeed(seed)
+                if (verdict.change) mediaActions.setTaste(com.hereliesaz.illumera.ui.components.MediaActionTarget(id = seed, type = type, title = title), verdict.taste)
+            },
+            onReject = { seed, type, title ->
+                val verdict = viewModel.rejectSeed(seed)
+                if (verdict.change) mediaActions.setTaste(com.hereliesaz.illumera.ui.components.MediaActionTarget(id = seed, type = type, title = title), verdict.taste)
+            }
+        )
     }
     // Sort chosen on a streaming-service row's header, by row id.
     val rowSortOrders by viewModel.rowSortOrders.collectAsStateWithLifecycle()

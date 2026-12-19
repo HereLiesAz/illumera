@@ -22,7 +22,9 @@ data class TraktMovie(
     // Present only on `extended=full` responses.
     val genres: List<String>? = null,
     val rating: Double? = null,
-    val votes: Int? = null
+    val votes: Int? = null,
+    // Minutes; `extended=full` only (playback import converts progress % to a position with it).
+    val runtime: Int? = null
 )
 
 data class TraktShow(
@@ -152,7 +154,9 @@ data class TraktPlaybackEpisode(
     val season: Int,
     val number: Int,
     val title: String?,
-    val ids: TraktIds? = null
+    val ids: TraktIds? = null,
+    // Minutes; `extended=full` only.
+    val runtime: Int? = null
 )
 
 /**

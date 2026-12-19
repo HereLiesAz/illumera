@@ -92,6 +92,8 @@ class QueueManager @Inject constructor(
     @ApplicationContext context: Context,
     private val addonDao: AddonDao,
     private val traktApi: TraktSyncApiService,
+    private val traktAuthManager: com.hereliesaz.illumera.data.trakt.TraktAuthManager,
+    private val traktPublic: com.hereliesaz.illumera.data.trakt.TraktPublicRepository,
     private val repository: AddonRepository,
     private val profileConfigurationManager: ProfileConfigurationManager,
     private val tasteStore: com.hereliesaz.illumera.data.taste.TasteStore,
@@ -523,7 +525,11 @@ class QueueManager @Inject constructor(
                 .filterNot { it in seriesInProgress }
             excludedIds += current.manualItems.map { normalizeId(it.seriesId ?: it.id) }
 
-            val useTrakt = QueueSuggestionSource.TRAKT in current.preferences.suggestionSources
+            val useRecommendations = QueueSuggestionSource.TRAKT in current.preferences.suggestionSources
+            // Signed in: the account's own recommendations and history. Signed out: the same source
+            // still works from public data (titles related to what was watched, then what is trending).
+            val signedIn = traktAuthManager.getAccessToken() != null
+            val useTrakt = useRecommendations && signedIn
 
             // Keep the unseen filter honest even when the local Trakt sync has not run yet.
             // The authenticated Trakt history is authoritative for items watched elsewhere.
@@ -668,6 +674,39 @@ class QueueManager @Inject constructor(
                                 }
                             }
                         }
+                }
+            }
+
+            if (useRecommendations && !signedIn) {
+                val wantsMovies = current.preferences.includeMovies
+                val wantsShows = current.preferences.includeEpisodes || current.preferences.includeWholeShows
+                val seeds = history.asSequence()
+                    .filter { it.hasPlaybackEvidence() }
+                    .sortedByDescending { it.lastWatched }
+                    .map { (if (it.type == "series") it.seriesId ?: it.id else it.id).substringBefore(':') to it.type }
+                    .filter { (id, _) -> id.startsWith("tt") }
+                    .distinct().take(PUBLIC_SEED_COUNT).toList()
+                val titles = mutableListOf<com.hereliesaz.illumera.data.trakt.TraktTitle>()
+                seeds.forEach { (id, type) ->
+                    if (!isCurrentScope(scope)) return
+                    titles += traktPublic.related(if (type == "series") "series" else "movie", id)
+                }
+                if (wantsMovies) titles += traktPublic.trending("movie")
+                if (wantsShows) titles += traktPublic.trending("series")
+                if (!isCurrentScope(scope)) return
+                titles.forEach { t ->
+                    val id = t.localId ?: return@forEach
+                    val item = if (t.type == "movie") {
+                        if (!wantsMovies) return@forEach
+                        QueueItem(id = id, type = "movie", title = t.title ?: "Movie", origin = QueueOrigin.SUGGESTED)
+                    } else {
+                        if (!wantsShows) return@forEach
+                        QueueItem(
+                            id = id, type = "series", title = t.title ?: "Series",
+                            wholeShow = current.preferences.includeWholeShows, origin = QueueOrigin.SUGGESTED
+                        )
+                    }
+                    if (isEligible(item) && candidates.none { it.stableKey == item.stableKey }) candidates += item
                 }
             }
 
@@ -840,5 +879,6 @@ class QueueManager @Inject constructor(
         private const val KEY_SUGGESTIONS = "suggestions"
         private const val KEY_DISMISSED_SUGGESTIONS = "dismissed_suggestions"
         const val SUGGESTION_COUNT = 10
+        private const val PUBLIC_SEED_COUNT = 4
     }
 }

@@ -34,6 +34,7 @@ class TraktSyncWorker(
         fun traktSyncManager(): TraktSyncManager
         fun traktIntegration(): TraktIntegration
         fun traktAuthManager(): TraktAuthManager
+        fun traktCalendarSync(): TraktCalendarSync
         fun profileConfigurationManager(): ProfileConfigurationManager
     }
 
@@ -47,6 +48,7 @@ class TraktSyncWorker(
             profiles.withActiveProfileRuntime(profileId) {
                 deps.traktIntegration().drainPending()
                 deps.traktSyncManager().checkAndSync()
+                deps.traktCalendarSync().refresh()
             }
             Result.success()
         } catch (cancelled: CancellationException) {

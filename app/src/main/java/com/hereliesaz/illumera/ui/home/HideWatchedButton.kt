@@ -86,7 +86,7 @@ fun hideWatchedActions(rowId: String): (@Composable () -> Unit)? {
 @Composable
 fun rowTitleActions(row: CategoryRow): (@Composable () -> Unit)? {
     val hideWatched = hideWatchedActions(row.id)
-    val rest = seedVoteActions(row.id) ?: rowSortActions(row)
+    val rest = seedVoteActions(row) ?: rowSortActions(row)
     if (hideWatched == null) return rest
     if (rest == null) return hideWatched
     return {

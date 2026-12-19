@@ -198,8 +198,11 @@ object ScreenGenreRows {
 
         return when (order) {
             TitleOrder.CATALOG -> items
+            // The catalog's rating folded with Trakt's public one where Trakt's lists have shown the
+            // title (same merge the cards display); otherwise the catalog rating alone.
             TitleOrder.RATING -> items.sortedWith(compareByDescending<MetaItem> {
-                it.imdbRating?.toDoubleOrNull() ?: Double.NEGATIVE_INFINITY
+                com.hereliesaz.illumera.data.trakt.TraktRatingIndex
+                    .mergedFor(it.id, it.imdbRating?.toDoubleOrNull()) ?: Double.NEGATIVE_INFINITY
             })
             TitleOrder.NEWEST -> items.sortedWith(compareByDescending<MetaItem> { year(it) ?: Int.MIN_VALUE })
             TitleOrder.OLDEST -> items.sortedWith(compareBy<MetaItem> { year(it) ?: Int.MAX_VALUE })

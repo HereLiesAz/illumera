@@ -47,7 +47,7 @@ class TraktScrobbleManager @Inject constructor(
      */
     suspend fun scrobbleStart(playbackId: String, mediaType: String, positionMs: Long, durationMs: Long) {
         Log.d(TAG, "start: id=$playbackId, type=$mediaType")
-        if (!shouldScrobble()) return
+        if (!shouldScrobble() || isUnscrobbled(playbackId)) return
         val progress = calculateProgress(positionMs, durationMs)
         val request = buildRequest(playbackId, mediaType, progress)
         if (request == null) { Log.w(TAG, "scrobbleStart: buildRequest returned null"); return }
@@ -74,6 +74,7 @@ class TraktScrobbleManager @Inject constructor(
      */
     suspend fun scrobblePause(playbackId: String, mediaType: String, positionMs: Long, durationMs: Long, force: Boolean = false) {
         Log.d(TAG, "pause: id=$playbackId, force=$force")
+        if (isUnscrobbled(playbackId)) return
         val accountKey = traktAuthManager.getAccessToken() ?: return
         if (!force && !isDebouncedOk(accountKey)) { Log.d(TAG, "scrobblePause debounced"); return }
         val progress = calculateProgress(positionMs, durationMs)
@@ -104,7 +105,7 @@ class TraktScrobbleManager @Inject constructor(
         durationMs: Long,
         completed: Boolean = false
     ) {
-        if (!shouldScrobble()) return
+        if (!shouldScrobble() || isUnscrobbled(playbackId)) return
         val progress = calculateProgress(positionMs, durationMs)
         val request = buildRequest(playbackId, mediaType, progress) ?: return
 
@@ -160,6 +161,9 @@ class TraktScrobbleManager @Inject constructor(
 
     /** Check if a playback ID has been scrobbled (for PlayerViewModel to use). */
     fun isScrobbled(playbackId: String): Boolean = scrobbledIds.containsKey(playbackId)
+
+    /** Trailers and debrid-library previews are not plays of a title: never reported, never queued. */
+    private fun isUnscrobbled(playbackId: String) = isNonScrobbleId(playbackId)
 
     private fun shouldScrobble(): Boolean = traktAuthManager.getAccessToken() != null
 
@@ -226,3 +230,7 @@ class TraktScrobbleManager @Inject constructor(
         }
     }
 }
+
+/** Ids of playbacks that must never reach Trakt (trailers, debrid library previews). */
+internal fun isNonScrobbleId(playbackId: String): Boolean =
+    playbackId.startsWith("trailer_") || playbackId.startsWith("debrid_")

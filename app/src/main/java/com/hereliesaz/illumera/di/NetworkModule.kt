@@ -31,6 +31,10 @@ annotation class TraktRetrofit
 @Retention(AnnotationRetention.BINARY)
 annotation class TraktAuthenticatedRetrofit
 
+@Qualifier
+@Retention(AnnotationRetention.BINARY)
+annotation class TraktPublicRetrofit
+
 @Module
 @InstallIn(SingletonComponent::class)
 object NetworkModule {
@@ -129,5 +133,28 @@ object NetworkModule {
     @Singleton
     fun provideTraktSyncApiService(@TraktAuthenticatedRetrofit retrofit: Retrofit): TraktSyncApiService {
         return retrofit.create(TraktSyncApiService::class.java)
+    }
+
+    @Provides
+    @Singleton
+    @TraktPublicRetrofit
+    fun provideTraktPublicRetrofit(okHttpClient: OkHttpClient): Retrofit {
+        // Client id only, no token: public Trakt data works signed out and never touches auth state.
+        val publicClient = okHttpClient.newBuilder()
+            .addInterceptor(com.hereliesaz.illumera.data.trakt.TraktPublicInterceptor)
+            .build()
+        return Retrofit.Builder()
+            .baseUrl("https://api.trakt.tv/")
+            .client(publicClient)
+            .addConverterFactory(GsonConverterFactory.create())
+            .build()
+    }
+
+    @Provides
+    @Singleton
+    fun provideTraktPublicApiService(
+        @TraktPublicRetrofit retrofit: Retrofit
+    ): com.hereliesaz.illumera.data.remote.TraktPublicApiService {
+        return retrofit.create(com.hereliesaz.illumera.data.remote.TraktPublicApiService::class.java)
     }
 }

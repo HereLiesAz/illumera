@@ -11,6 +11,7 @@ import com.hereliesaz.illumera.data.model.trakt.TraktSyncResponse
 import com.hereliesaz.illumera.data.recommend.TasteProfile
 import com.hereliesaz.illumera.data.recommend.TraktSignalStore
 import com.hereliesaz.illumera.data.remote.TraktSyncApiService
+import com.hereliesaz.illumera.data.taste.HiddenTitlesStore
 import com.hereliesaz.illumera.data.taste.Taste
 import com.hereliesaz.illumera.data.taste.TasteEntry
 import com.hereliesaz.illumera.data.taste.TasteStore
@@ -47,11 +48,13 @@ class TraktSignalSyncerTest {
     private lateinit var settings: TraktRatingSettings
     private lateinit var auth: TraktAuthManager
     private lateinit var syncer: TraktSignalSyncer
+    private lateinit var hiddenStore: HiddenTitlesStore
+    private lateinit var pendingChanges: TraktPendingChangeStore
     private val gson = Gson()
     private val verdicts = MutableStateFlow<Map<String, TasteEntry>>(emptyMap())
     private val applied = mutableListOf<TasteStore.Change>()
 
-    private val names = listOf(TraktSignalStore.PREFS, TraktRatingOutbox.PREFS, TraktRatingSettings.PREFS)
+    private val names = listOf(TraktSignalStore.PREFS, TraktRatingOutbox.PREFS, TraktRatingSettings.PREFS, "illumera_hidden_titles", "trakt_pending_changes")
 
     @Before
     fun setUp() {
@@ -66,7 +69,9 @@ class TraktSignalSyncerTest {
         store = TraktSignalStore(prefs(TraktSignalStore.PREFS), MutableStateFlow(1), CoroutineScope(Dispatchers.Unconfined))
         outbox = TraktRatingOutbox(prefs(TraktRatingOutbox.PREFS))
         settings = TraktRatingSettings(prefs(TraktRatingSettings.PREFS), MutableStateFlow(1), CoroutineScope(Dispatchers.Unconfined))
-        syncer = TraktSignalSyncer(api, store, taste, outbox, settings, auth)
+        hiddenStore = HiddenTitlesStore(prefs("illumera_hidden_titles"), MutableStateFlow(1), CoroutineScope(Dispatchers.Unconfined))
+        pendingChanges = TraktPendingChangeStore(context)
+        syncer = TraktSignalSyncer(api, store, taste, outbox, settings, auth, hiddenStore, pendingChanges)
     }
 
     @After
@@ -161,7 +166,7 @@ class TraktSignalSyncerTest {
         coVerify(exactly = 1) { api.getHistory("movies", any(), any(), any()) }
 
         // A new process with the same stored cursors still doesn't refetch.
-        val restarted = TraktSignalSyncer(api, store, taste, outbox, settings, auth)
+        val restarted = TraktSignalSyncer(api, store, taste, outbox, settings, auth, hiddenStore, pendingChanges)
         assertTrue(!restarted.syncChanged(1, a))
 
         val b = activities("""{"movies":{"rated_at":"2024-04-01T00:00:00.000Z","watched_at":"2024-03-02T00:00:00.000Z"},
@@ -316,5 +321,61 @@ class TraktSignalSyncerTest {
         coEvery { api.addRatings(any()) } returns ok()
         syncer.syncRatings(1)
         coVerify(exactly = 1) { api.addRatings(match { it.movies!!.single().rating == 8 && it.movies!!.single().ids.imdb == "tt7" }) }
+    }
+
+    private fun recsJson(vararg imdb: String) = gson.fromJson(
+        imdb.joinToString(prefix = "[", postfix = "]") {
+            """{"hidden_at":"2024-01-01T00:00:00.000Z","type":"movie","movie":{"title":"T$it","ids":{"imdb":"$it"}}}"""
+        },
+        Array<TraktHiddenItem>::class.java
+    ).toList()
+
+    private fun stubRecs(vararg imdb: String) {
+        coEvery { api.getHidden(any(), any(), any(), any()) } returns Response.success(emptyList())
+        coEvery { api.getHidden("recommendations", "movie", any(), any()) } returns Response.success(recsJson(*imdb))
+    }
+
+    @Test
+    fun aTitleHiddenOnTraktIsHiddenInTheAppAndUnhiddenWhenTraktDropsIt() = runTest {
+        stubRecs("tt0000042")
+        assertTrue(syncer.syncHidden(1))
+        assertTrue(hiddenStore.ids.value.contains("tt0000042"))
+
+        stubRecs()
+        assertTrue(syncer.syncHidden(1))
+        assertTrue(hiddenStore.ids.value.isEmpty())
+    }
+
+    @Test
+    fun aLocalOnlyHideSurvivesATraktSync() = runTest {
+        hiddenStore.hide(listOf("tt0000050"), "movie", "Mine")
+        stubRecs()
+        assertTrue(syncer.syncHidden(1))
+        assertTrue(hiddenStore.ids.value.contains("tt0000050"))
+    }
+
+    @Test
+    fun aQueuedHideChangeIsNotUndoneBySync() = runTest {
+        hiddenStore.hide(listOf("tt0000060"), "movie", "Sent", synced = true)
+        pendingChanges.mark(1, TraktPendingChangeStore.Kind.HIDDEN, "tt0000060", "movie", TraktPendingChangeStore.Op.ADD)
+        stubRecs()
+        assertTrue(syncer.syncHidden(1))
+        assertTrue(hiddenStore.ids.value.contains("tt0000060"))
+        // A queued un-hide stays un-hidden even though Trakt still lists it.
+        pendingChanges.mark(1, TraktPendingChangeStore.Kind.HIDDEN, "tt0000061", "movie", TraktPendingChangeStore.Op.REMOVE)
+        stubRecs("tt0000061")
+        assertTrue(syncer.syncHidden(1))
+        assertTrue(!hiddenStore.ids.value.contains("tt0000061"))
+    }
+
+    @Test
+    fun anUnreadableRecommendationsListDoesNotUnhideAnything() = runTest {
+        stubRecs("tt0000070")
+        syncer.syncHidden(1)
+        coEvery { api.getHidden(any(), any(), any(), any()) } returns Response.success(emptyList())
+        coEvery { api.getHidden("recommendations", "movie", any(), any()) } returns
+            Response.error(403, "".toResponseBody("text/plain".toMediaType()))
+        assertTrue(syncer.syncHidden(1))
+        assertTrue(hiddenStore.ids.value.contains("tt0000070"))
     }
 }

@@ -6,11 +6,10 @@ import com.hereliesaz.illumera.data.model.stremio.MetaItem
 import com.hereliesaz.illumera.data.model.tmdb.TmdbDetailsResponse
 import com.hereliesaz.illumera.data.model.tmdb.TmdbRecommendationResult
 import com.hereliesaz.illumera.data.remote.TmdbApiService
-import com.hereliesaz.illumera.data.remote.TraktSyncApiService
 import com.hereliesaz.illumera.data.taste.Taste
 import com.hereliesaz.illumera.data.taste.TasteStore
 import com.hereliesaz.illumera.data.tmdb.TmdbService
-import com.hereliesaz.illumera.data.trakt.TraktRateLimiter
+import com.hereliesaz.illumera.data.trakt.TraktPublicRepository
 import com.hereliesaz.illumera.domain.CategoryRow
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -40,7 +39,7 @@ import kotlin.math.abs
 @Singleton
 class SimilarTitlesEngine @Inject constructor(
     private val tmdbApi: TmdbApiService,
-    private val traktApi: TraktSyncApiService,
+    private val traktPublic: TraktPublicRepository,
     private val tmdbService: TmdbService,
     private val tasteStore: TasteStore,
     private val autoPlayedStore: AutoPlayedStore,
@@ -237,11 +236,9 @@ class SimilarTitlesEngine @Inject constructor(
 
         val recs = async { safely { page(mediaType, tmdbId, language, similar = false) }.orEmpty() }
         val similar = async { safely { page(mediaType, tmdbId, language, similar = true) }.orEmpty() }
+        // Trakt's related titles are public: they work signed out and signed in alike.
         val related = async {
-            safely {
-                if (mediaType == "tv") TraktRateLimiter.withRetry { traktApi.getRelatedShows(seed.id) }.body()?.map { it.ids }
-                else TraktRateLimiter.withRetry { traktApi.getRelatedMovies(seed.id) }.body()?.map { it.ids }
-            }.orEmpty()
+            safely { traktPublic.related(mediaType, seed.id).map { it.ids } }.orEmpty()
         }
 
         val candidates = linkedMapOf<Int, Candidate>()
