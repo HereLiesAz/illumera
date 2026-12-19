@@ -404,7 +404,8 @@ fun WatchlistScreen(
                                         } else false
                                     }
                             ) {
-                                LumeraCard(
+                                androidx.compose.runtime.CompositionLocalProvider(com.hereliesaz.illumera.ui.components.LocalCardRemoveContext provides com.hereliesaz.illumera.ui.components.RemoveContext.Library) {
+LumeraCard(
                                     title = media.name,
                                     posterUrl = media.poster,
                                     mediaItem = media,
@@ -428,6 +429,7 @@ fun WatchlistScreen(
                                         )
                                         .restorableFocusIfTracked(focusKey, focusMemory)
                                 )
+}
                 }
             }
         }

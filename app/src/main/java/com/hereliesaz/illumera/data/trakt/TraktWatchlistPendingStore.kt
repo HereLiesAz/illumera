@@ -29,6 +29,12 @@ class TraktWatchlistPendingStore @Inject constructor(
 
     fun clear(profileId: Int, id: String) = prefs.edit { remove(key(profileId, id)) }
 
+    /** Drops every queued change for [profileId] (Trakt disconnect, profile deletion). */
+    fun clearProfile(profileId: Int) {
+        val prefix = "$profileId|"
+        prefs.edit { prefs.all.keys.filter { it.startsWith(prefix) }.forEach { remove(it) } }
+    }
+
     fun pending(profileId: Int): List<Pending> {
         val prefix = "$profileId|"
         return prefs.all.mapNotNull { (key, value) ->

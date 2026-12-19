@@ -150,6 +150,8 @@ class HomeViewModel @Inject constructor(
     private val similarTitlesEngine: com.hereliesaz.illumera.data.recommend.SimilarTitlesEngine,
     private val tasteStore: com.hereliesaz.illumera.data.taste.TasteStore,
     private val personalRowPrefs: com.hereliesaz.illumera.data.recommend.PersonalRowPrefs,
+    private val hiddenTitlesStore: com.hereliesaz.illumera.data.taste.HiddenTitlesStore,
+    private val continueWatchingDismissals: com.hereliesaz.illumera.data.taste.ContinueWatchingDismissals,
     val memoryMonitor: com.hereliesaz.illumera.data.memory.MemoryMonitor
 ) : ViewModel() {
 
@@ -480,7 +482,8 @@ class HomeViewModel @Inject constructor(
         val enrichedMeta: Map<String, MetaItem> = emptyMap(),
         val tmdbEnabled: Boolean = false,
         val tmdbEnrichedIds: Set<String> = emptySet(),
-        val dislikedIds: Set<String> = emptySet(), // "Don't like" verdicts; hidden everywhere
+        val dislikedIds: Set<String> = emptySet(), // "Don't like" verdicts and removed titles; hidden everywhere
+        val dismissedContinueWatching: Map<String, Long> = emptyMap(),
         // Home only: "More like …" / "Because you watched …" rows (counts set in Settings), shown above catalogs
         val personalRows: List<CategoryRow> = emptyList()
     )
@@ -490,11 +493,18 @@ class HomeViewModel @Inject constructor(
     init {
         // Don't like hides a title on every discovery screen at once.
         viewModelScope.launch {
-            tasteStore.entries.collect { entries ->
-                val disliked = entries.values
+            combine(tasteStore.entries, hiddenTitlesStore.ids) { entries, hidden ->
+                entries.values
                     .filter { it.taste == com.hereliesaz.illumera.data.taste.Taste.DISLIKE }
                     .mapTo(mutableSetOf()) { it.id }
+                    .also { it.addAll(hidden) }
+            }.collect { disliked ->
                 _state.update { it.copy(dislikedIds = disliked) }
+            }
+        }
+        viewModelScope.launch {
+            continueWatchingDismissals.dismissed.collect { dismissed ->
+                _state.update { it.copy(dismissedContinueWatching = dismissed) }
             }
         }
     }
@@ -1818,8 +1828,10 @@ class HomeViewModel @Inject constructor(
                             history.filter(WatchHistoryEntity::hasPlaybackEvidence)
                                 .map { it.seriesId ?: it.id.substringBefore(':') }.distinct()
                         },
-                        personalRowPrefs.settings
-                    ) { history, settings -> history to settings }
+                        personalRowPrefs.settings,
+                        // Ratings, hidden items, verdicts and watch signals reshape seeds and rankings.
+                        similarTitlesEngine.signalVersion
+                    ) { history, settings, _ -> history to settings }
                         .collectLatest { (history, settings) ->
                             val rows = try {
                                 similarTitlesEngine.personalRows(

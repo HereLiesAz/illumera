@@ -31,7 +31,9 @@ class MainViewModel @Inject constructor(
     private val traktSyncManager: TraktSyncManager,
     private val debridManager: DebridManager,
     private val queueManager: QueueManager,
-    private val wutchManager: WutchManager
+    private val wutchManager: WutchManager,
+    private val traktIntegration: com.hereliesaz.illumera.data.trakt.TraktIntegration,
+    private val stremioLibrarySyncManager: com.hereliesaz.illumera.data.auth.StremioLibrarySyncManager
 ) : ViewModel() {
 
     private val _activeProfile = MutableStateFlow<ProfileEntity?>(null)
@@ -50,8 +52,16 @@ class MainViewModel @Inject constructor(
     // waiting for the next poll tick. checkAndSync skips itself if one is already running.
     private val foregroundObserver = object : DefaultLifecycleObserver {
         override fun onStart(owner: LifecycleOwner) {
+            // The Stremio account is also pulled on foreground (throttled to once a minute), so
+            // changes made in another Stremio app appear without opening Settings.
+            if (activeProfileId != null) {
+                viewModelScope.launch(Dispatchers.IO) { stremioLibrarySyncManager.syncLibrary() }
+            }
             if (activeProfileId == null || traktSyncJob?.isActive != true) return
-            viewModelScope.launch(Dispatchers.IO) { traktSyncManager.checkAndSync() }
+            viewModelScope.launch(Dispatchers.IO) {
+                traktIntegration.drainPending()
+                traktSyncManager.checkAndSync()
+            }
         }
     }
 
@@ -128,6 +138,8 @@ class MainViewModel @Inject constructor(
             // only triggers a full sync when Trakt detects changes
             while (isActive) {
                 delay(TRAKT_POLL_INTERVAL_MS)
+                // Re-send collection / hidden changes Trakt hasn't confirmed, then the activity check.
+                traktIntegration.drainPending()
                 traktSyncManager.checkAndSync()
             }
         }

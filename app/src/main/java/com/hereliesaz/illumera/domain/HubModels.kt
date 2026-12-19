@@ -63,7 +63,9 @@ data class CategoryRow(
     val isInfiniteLoopEnabled: Boolean = false,
     val visibleItemCount: Int = 15,
     val isInfiniteScrollingEnabled: Boolean = true,
-    val isServiceRow: Boolean = false
+    val isServiceRow: Boolean = false,
+    /** Titles the viewer's Hide watched filter removed from [items]; > 0 with no items keeps the row on screen. */
+    val hiddenCount: Int = 0
 ) : HomeRowItem {
     
     companion object {

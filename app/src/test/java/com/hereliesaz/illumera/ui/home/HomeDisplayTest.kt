@@ -279,3 +279,34 @@ class HomeDisplayTest {
         job.cancel()
     }
 }
+
+@OptIn(ExperimentalCoroutinesApi::class)
+class HideWatchedHiddenCountTest {
+    private val a = MetaItem(id = "a", name = "Alpha")
+    private val b = MetaItem(id = "b", name = "Bravo")
+
+    private fun state(watched: Set<String>): HomeViewModel.HomeState {
+        val row = HomeRow(configId = "r", title = "R", items = listOf(a, b), order = 0)
+        return HomeViewModel.HomeState(
+            rows = listOf(row),
+            mixedRows = listOf(CategoryRow.fromHomeRow(row)),
+            isLoading = false,
+            loadedScreen = "home",
+            watchedIds = watched
+        )
+    }
+
+    @Test fun rowEmptiedByHideWatchedKeepsItsHiddenCount() {
+        val out = displayStateFor(DashboardTab.HOME, state(setOf("a", "b")), null)
+        val row = out.mixedRows.single() as CategoryRow
+        assertTrue(row.items.isEmpty())
+        assertEquals(2, row.hiddenCount)
+    }
+
+    @Test fun rowShownAgainClearsHiddenCount() {
+        val out = displayStateFor(DashboardTab.HOME, state(setOf("a", "b")), null, mapOf("r" to false))
+        val row = out.mixedRows.single() as CategoryRow
+        assertEquals(2, row.items.size)
+        assertEquals(0, row.hiddenCount)
+    }
+}

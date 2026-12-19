@@ -293,7 +293,7 @@ fun QueueSection(
                 onMoveSuggestion = { item, targetIndex ->
                     queueManager.moveSuggestion(item.stableKey, targetIndex)
                 },
-                onRemoveSuggestion = { item ->
+                onRemoveItem = { item ->
                     scope.launch {
                         queueManager.removeSuggestion(item.stableKey)
                         queueManager.ensureSuggestions()
@@ -343,6 +343,8 @@ fun QueueSection(
                 onOpenItem = onOpenItem,
                 focusedKey = focusedQueueKey,
                 onFocused = onQueueFocused,
+                // Long-press offers Remove here too, same as the Remove button and the suggestions.
+                onRemoveItem = { item -> queueManager.remove(item.stableKey) },
                 actions = { item, index ->
                     VoidIconButton(
                         icon = Icons.Default.ArrowUpward,
@@ -506,7 +508,7 @@ private fun QueueCardRow(
     focusedKey: String? = null,
     onFocused: (String) -> Unit = {},
     onMoveSuggestion: ((QueueItem, Int) -> Unit)? = null,
-    onRemoveSuggestion: ((QueueItem) -> Unit)? = null,
+    onRemoveItem: ((QueueItem) -> Unit)? = null,
     actions: @Composable (QueueItem, Int) -> Unit
 ) {
     // Nothing to show: render nothing, so the empty row neither shows nor traps focus.
@@ -580,7 +582,7 @@ private fun QueueCardRow(
                             modifier = Modifier.focusRequester(cardFocusRequester),
                             onFocused = { onFocused(item.stableKey) },
                             onRemotePressChanged = { remotePressHeld = it },
-                            onLongClick = if (onMoveSuggestion != null || onRemoveSuggestion != null) {
+                            onLongClick = if (onMoveSuggestion != null || onRemoveItem != null) {
                                 { menuExpanded = true }
                             } else null
                         )
@@ -600,13 +602,13 @@ private fun QueueCardRow(
                                     }
                                 )
                             }
-                            if (onRemoveSuggestion != null) {
+                            if (onRemoveItem != null) {
                                 DropdownMenuItem(
-                                    text = { Text("Remove from queue") },
+                                    text = { Text("Remove") },
                                     onClick = {
                                         menuExpanded = false
                                         movingKey = null
-                                        onRemoveSuggestion(item)
+                                        onRemoveItem(item)
                                     },
                                     leadingIcon = { Icon(Icons.Default.Delete, contentDescription = null) }
                                 )

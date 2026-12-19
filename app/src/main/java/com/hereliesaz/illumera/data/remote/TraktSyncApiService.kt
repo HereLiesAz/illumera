@@ -2,7 +2,10 @@ package com.hereliesaz.illumera.data.remote
 
 import com.hereliesaz.illumera.data.model.trakt.TraktCollectedMovie
 import com.hereliesaz.illumera.data.model.trakt.TraktCollectedShow
+import com.hereliesaz.illumera.data.model.trakt.TraktHiddenItem
+import com.hereliesaz.illumera.data.model.trakt.TraktHistoryItem
 import com.hereliesaz.illumera.data.model.trakt.TraktLastActivities
+import com.hereliesaz.illumera.data.model.trakt.TraktRatingItem
 import com.hereliesaz.illumera.data.model.trakt.TraktMovie
 import com.hereliesaz.illumera.data.model.trakt.TraktPlaybackItem
 import com.hereliesaz.illumera.data.model.trakt.TraktShow
@@ -32,13 +35,63 @@ interface TraktSyncApiService {
 
     @GET("recommendations/movies")
     suspend fun getMovieRecommendations(
-        @Query("limit") limit: Int = 30
+        @Query("limit") limit: Int = 30,
+        @Query("ignore_collected") ignoreCollected: Boolean = true,
+        @Query("ignore_watchlisted") ignoreWatchlisted: Boolean = true,
+        @Query("extended") extended: String? = "full"
     ): Response<List<TraktMovie>>
 
     @GET("recommendations/shows")
     suspend fun getShowRecommendations(
-        @Query("limit") limit: Int = 30
+        @Query("limit") limit: Int = 30,
+        @Query("ignore_collected") ignoreCollected: Boolean = true,
+        @Query("ignore_watchlisted") ignoreWatchlisted: Boolean = true,
+        @Query("extended") extended: String? = "full"
     ): Response<List<TraktShow>>
+
+    // ── Hidden items (Trakt "hide from recommendations / calendar / progress", dropped shows) ──
+
+    /** [section]: recommendations | dropped | calendar | progress_watched. [type]: movie | show. */
+    @GET("users/hidden/{section}")
+    suspend fun getHidden(
+        @Path("section") section: String,
+        @Query("type") type: String,
+        @Query("page") page: Int = 1,
+        @Query("limit") limit: Int = 100
+    ): Response<List<TraktHiddenItem>>
+
+    // ── Ratings ──
+
+    @GET("sync/ratings/movies")
+    suspend fun getMovieRatings(
+        @Query("extended") extended: String? = "full"
+    ): Response<List<TraktRatingItem>>
+
+    @GET("sync/ratings/shows")
+    suspend fun getShowRatings(
+        @Query("extended") extended: String? = "full"
+    ): Response<List<TraktRatingItem>>
+
+    @POST("sync/ratings")
+    suspend fun addRatings(
+        @Body body: TraktSyncRequest
+    ): Response<TraktSyncResponse>
+
+    @POST("sync/ratings/remove")
+    suspend fun removeRatings(
+        @Body body: TraktSyncRequest
+    ): Response<TraktSyncResponse>
+
+    // ── Paged watch history (when each title was watched) ──
+
+    /** [type]: movies | episodes (episode items carry their show). Newest first. */
+    @GET("sync/history/{type}")
+    suspend fun getHistory(
+        @Path("type") type: String,
+        @Query("start_at") startAt: String? = null,
+        @Query("page") page: Int = 1,
+        @Query("limit") limit: Int = 100
+    ): Response<List<TraktHistoryItem>>
 
     // ── Related titles (public; no user context needed) ──
 
@@ -87,6 +140,21 @@ interface TraktSyncApiService {
 
     @POST("sync/collection/remove")
     suspend fun removeFromCollection(
+        @Body body: TraktSyncRequest
+    ): Response<TraktSyncResponse>
+
+    // ── Hidden items (write side). Section "recommendations" only: hides a title from Trakt's
+    // personalised recommendations and nothing else (see TraktIntegration.setHiddenFromRecommendations).
+
+    @POST("users/hidden/{section}")
+    suspend fun addHiddenItems(
+        @Path("section") section: String,
+        @Body body: TraktSyncRequest
+    ): Response<TraktSyncResponse>
+
+    @POST("users/hidden/{section}/remove")
+    suspend fun removeHiddenItems(
+        @Path("section") section: String,
         @Body body: TraktSyncRequest
     ): Response<TraktSyncResponse>
 

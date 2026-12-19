@@ -20,10 +20,12 @@ import javax.inject.Singleton
 
 private const val TAG = "TmdbMetadataService"
 private const val SEASON_FETCH_CONCURRENCY = 4
+private const val RAW_WINDOW = 40
 
 @Singleton
 class TmdbMetadataService @Inject constructor(
-    private val tmdbApi: TmdbApiService
+    private val tmdbApi: TmdbApiService,
+    private val tasteProfiles: com.hereliesaz.illumera.data.recommend.TasteProfileProvider
 ) {
     private val apiKey get() = BuildConfig.TMDB_API_KEY
 
@@ -308,11 +310,34 @@ class TmdbMetadataService @Inject constructor(
     /**
      * Fetch "More Like This" recommendations.
      */
+    /**
+     * Recommendations for a title, filtered and re-ranked for the viewer: hidden, dropped,
+     * removed, badly rated and disliked titles are left out, and genres they favor move up.
+     * (The cached list underneath is shared and unfiltered.)
+     */
     suspend fun fetchRecommendations(
         tmdbId: String,
         mediaType: String,
         language: String = "en",
         maxItems: Int = 12
+    ): List<TmdbMetaPreview> {
+        val raw = fetchRecommendationsRaw(tmdbId, mediaType, language, RAW_WINDOW)
+        val profile = tasteProfiles.current()
+        val genreWeights = com.hereliesaz.illumera.data.recommend.GenreIds.toIdWeights(profile.genreWeights())
+        return raw.withIndex()
+            .filterNot { (_, p) -> profile.isExcluded("tmdb:${p.tmdbId}") }
+            .sortedByDescending { (index, p) ->
+                p.genreIds.sumOf { genreWeights[it] ?: 0.0 }.coerceIn(-6.0, 9.0) * 0.4 - index * 0.15
+            }
+            .map { it.value }
+            .take(maxItems)
+    }
+
+    private suspend fun fetchRecommendationsRaw(
+        tmdbId: String,
+        mediaType: String,
+        language: String,
+        maxItems: Int
     ): List<TmdbMetaPreview> = withContext(Dispatchers.IO) {
         val normalizedLanguage = normalizeTmdbLanguage(language)
         val tmdbType = if (mediaType == "tv" || mediaType == "series") "tv" else "movie"
@@ -368,7 +393,8 @@ class TmdbMetadataService @Inject constructor(
                     backdrop = buildImageUrl(rec.backdropPath, "w1280"),
                     description = rec.overview?.takeIf { it.isNotBlank() },
                     releaseInfo = rec.releaseDate?.take(4) ?: rec.firstAirDate?.take(4),
-                    rating = rec.voteAverage
+                    rating = rec.voteAverage,
+                    genreIds = rec.genreIds.orEmpty()
                 )
             }
 

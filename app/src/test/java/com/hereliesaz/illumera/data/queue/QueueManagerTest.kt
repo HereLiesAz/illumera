@@ -4,6 +4,8 @@ import android.content.Context
 import com.hereliesaz.illumera.data.local.AddonDao
 import com.hereliesaz.illumera.data.model.WatchHistoryEntity
 import com.hereliesaz.illumera.data.profile.ProfileConfigurationManager
+import com.hereliesaz.illumera.data.recommend.TasteProfileProvider
+import com.hereliesaz.illumera.data.recommend.TraktSignalStore
 import com.hereliesaz.illumera.data.remote.TraktSyncApiService
 import com.hereliesaz.illumera.data.repository.AddonRepository
 import com.hereliesaz.illumera.data.taste.TasteStore
@@ -11,6 +13,9 @@ import io.mockk.coEvery
 import io.mockk.every
 import io.mockk.mockk
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.runCurrent
@@ -38,6 +43,7 @@ class QueueManagerTest {
     fun setUp() {
         context = RuntimeEnvironment.getApplication()
         context.getSharedPreferences(PREFS_FILE, Context.MODE_PRIVATE).edit().clear().commit()
+        context.getSharedPreferences(signalPrefsName, Context.MODE_PRIVATE).edit().clear().commit()
         profileManager = mockk()
         every { profileManager.getLastActiveProfileId() } answers { activeProfileId }
         manager = newManager()
@@ -422,18 +428,96 @@ class QueueManagerTest {
         assertEquals(listOf("two"), manager.state.value.manualItems.map { it.id })
     }
 
+    private val signalPrefsName = "queue_test_signals"
+    private lateinit var signals: TraktSignalStore
+
     private fun newManager(
         addonDao: AddonDao = mockk(relaxed = true),
         traktApi: TraktSyncApiService = mockk(relaxed = true),
         repository: AddonRepository = mockk(relaxed = true)
-    ) = QueueManager(
-        context = context,
-        addonDao = addonDao,
-        traktApi = traktApi,
-        repository = repository,
-        profileConfigurationManager = profileManager,
-        tasteStore = mockk<TasteStore> { every { tasteOf(*anyVararg()) } returns null }
+    ): QueueManager {
+        val taste = mockk<TasteStore> {
+            every { tasteOf(*anyVararg()) } returns null
+            every { entries } returns MutableStateFlow(emptyMap())
+        }
+        val prefs = context.getSharedPreferences(signalPrefsName, Context.MODE_PRIVATE)
+        signals = TraktSignalStore(prefs, MutableStateFlow(1), CoroutineScope(Dispatchers.Unconfined))
+        return QueueManager(
+            context = context,
+            addonDao = addonDao,
+            traktApi = traktApi,
+            repository = repository,
+            profileConfigurationManager = profileManager,
+            tasteStore = taste,
+            signalStore = signals,
+            tasteProfiles = TasteProfileProvider(signals, taste)
+        )
+    }
+
+    private fun movieHistory(id: String, title: String, lastWatched: Long) = WatchHistoryEntity(
+        id = id, title = title, poster = null, position = 6000, duration = 600000,
+        lastWatched = lastWatched, type = "movie"
     )
+
+    @Test
+    fun suggestionsAreOrderedByAffinityNotAlphabet() = runTest {
+        val now = System.currentTimeMillis()
+        val addonDao = mockk<AddonDao>(relaxed = true)
+        coEvery { addonDao.getAllWatchHistoryOnce() } returns listOf(
+            movieHistory("tt-alpha", "Alpha", now),
+            movieHistory("tt-zulu", "Zulu", now - 400L * 86_400_000L)
+        )
+        val queue = newManager(addonDao = addonDao)
+        signals.update(1) { e -> e.edit(listOf("tt-zulu"), "movie", "Zulu") { it.copy(rating = 10) } }
+        queue.setEnabled(true)
+
+        queue.refreshSuggestions()
+
+        // Alphabetical would put Alpha first; a 10 rating outweighs a year of recency decay.
+        assertEquals(listOf("tt-zulu", "tt-alpha"), queue.state.value.suggestions.map { it.id })
+    }
+
+    @Test
+    fun hiddenAndLowRatedTitlesAreNeverSuggested() = runTest {
+        val addonDao = mockk<AddonDao>(relaxed = true)
+        coEvery { addonDao.getAllWatchHistoryOnce() } returns listOf(
+            movieHistory("tt-ok", "Ok", 1), movieHistory("tt-hidden", "Hidden", 2),
+            movieHistory("tt-low", "Low", 3), movieHistory("tt-removed", "Removed", 4)
+        )
+        val queue = newManager(addonDao = addonDao)
+        signals.update(1) { e ->
+            e.edit(listOf("tt-hidden"), "movie", "Hidden") { it.copy(hidden = setOf("recommendations")) }
+            e.edit(listOf("tt-low"), "movie", "Low") { it.copy(rating = 3) }
+            e.edit(listOf("tt-removed"), "movie", "Removed") { it.copy(stremioSeen = true, stremioRemoved = true) }
+        }
+        queue.setEnabled(true)
+
+        queue.refreshSuggestions()
+
+        assertEquals(listOf("tt-ok"), queue.state.value.suggestions.map { it.id })
+    }
+
+    @Test
+    fun onlyUnseenUsesTheCachedWatchedSnapshotWithoutRefetching() = runTest {
+        val traktApi = mockk<TraktSyncApiService>(relaxed = true)
+        val addonDao = mockk<AddonDao>(relaxed = true)
+        coEvery { addonDao.getAllWatchHistoryOnce() } returns listOf(
+            movieHistory("tt-seen", "Seen", 1), movieHistory("tt-new", "New", 2)
+        )
+        val queue = newManager(addonDao = addonDao, traktApi = traktApi)
+        signals.update(1) { e ->
+            e.edit(listOf("tt-seen"), "movie", "Seen") { it.copy(plays = 2) }
+            e.cursors[TraktSignalStore.CURSOR_WATCHED_SNAPSHOT] = "1"
+        }
+        queue.setEnabled(true)
+        queue.setOnlyUnseenSuggestions(true)
+
+        queue.refreshSuggestions()
+
+        assertEquals(listOf("tt-new"), queue.state.value.suggestions.map { it.id })
+        io.mockk.coVerify(exactly = 0) { traktApi.getWatchedMovies() }
+        io.mockk.coVerify(exactly = 0) { traktApi.getWatchedShows() }
+    }
 
     companion object {
         private const val PREFS_FILE = "illumera_queue"

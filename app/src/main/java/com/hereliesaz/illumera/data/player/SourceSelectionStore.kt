@@ -93,7 +93,11 @@ class SourceSelectionStore @Inject constructor(
             || !prefs.getString(addonPrefKey(scopedId), null).isNullOrBlank()
     }
 
-    fun findPreferredStream(playbackId: String, streams: List<Stream>): Stream? {
+    fun findPreferredStream(
+        playbackId: String,
+        streams: List<Stream>,
+        exactOnly: Boolean = false
+    ): Stream? {
         if (streams.isEmpty()) return null
 
         val playableStreams = streams.filter(::isPlayableStream)
@@ -108,7 +112,9 @@ class SourceSelectionStore @Inject constructor(
             if (exactMatch != null) return exactMatch
         }
 
-        if (!savedAddon.isNullOrBlank()) {
+        // An addon-only match is a guess (its first source, not the one that played): callers that
+        // would let it pre-empt the ranking pass exactOnly.
+        if (!exactOnly && !savedAddon.isNullOrBlank()) {
             val addonMatch = playableStreams.firstOrNull { savedAddon in addonTags(it) }
             if (addonMatch != null) return addonMatch
         }

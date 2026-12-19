@@ -324,6 +324,30 @@ class DebridManager @Inject constructor(
         publish(readConnections(profileId))
     }
 
+    /**
+     * Copies every debrid connection (provider list, per-provider key and username, plus any
+     * not-yet-migrated legacy single-service keys) from one profile to another. Returns false
+     * when secure storage is unavailable.
+     */
+    fun copyForProfile(sourceProfileId: Int, targetProfileId: Int): Boolean {
+        val p = prefs ?: return false
+        val editor = p.edit()
+        fun copyString(from: String, to: String) {
+            val value = p.getString(from, null)
+            if (value != null) editor.putString(to, value) else editor.remove(to)
+        }
+        DebridProvider.entries.forEach {
+            copyString(providerKey(KEY_API_KEY, it, sourceProfileId), providerKey(KEY_API_KEY, it, targetProfileId))
+            copyString(providerKey(KEY_USERNAME, it, sourceProfileId), providerKey(KEY_USERNAME, it, targetProfileId))
+        }
+        copyString(profileKey(KEY_PROVIDERS, sourceProfileId), profileKey(KEY_PROVIDERS, targetProfileId))
+        copyString(profileKey(KEY_PROVIDER, sourceProfileId), profileKey(KEY_PROVIDER, targetProfileId))
+        copyString(profileKey(KEY_API_KEY, sourceProfileId), profileKey(KEY_API_KEY, targetProfileId))
+        copyString(profileKey(KEY_USERNAME, sourceProfileId), profileKey(KEY_USERNAME, targetProfileId))
+        editor.apply()
+        return true
+    }
+
     fun clearForProfile(profileId: Int) {
         val p = prefs ?: return
         val editor = p.edit()

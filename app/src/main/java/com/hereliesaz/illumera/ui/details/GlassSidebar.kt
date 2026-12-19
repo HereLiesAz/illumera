@@ -906,10 +906,10 @@ fun EpisodeItem(
                 .focusable()
         ) {
             if (thumbnail != null) {
-                AsyncImage(
-                    thumbnail, null,
-                    Modifier.fillMaxSize(),
-                    contentScale = ContentScale.Crop
+                com.hereliesaz.illumera.ui.components.ArtImage(
+                    model = thumbnail,
+                    contentDescription = null,
+                    modifier = Modifier.fillMaxSize()
                 )
             } else {
                 Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.onBackground.copy(0.08f)))

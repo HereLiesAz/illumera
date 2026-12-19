@@ -54,9 +54,11 @@ internal fun displayStateFor(
             else row.copy(items = row.items.filterNot { it.id in watched })
         },
         mixedRows = ordered.mixedRows.map { row ->
-            if (row is CategoryRow && hides(row.id))
-                row.copy(items = row.items.filterNot { it.id in watched })
-            else row
+            if (row is CategoryRow && hides(row.id)) {
+                val kept = row.items.filterNot { it.id in watched }
+                // The count lets the screen keep an emptied row in place (placeholders) instead of dropping it.
+                row.copy(items = kept, hiddenCount = row.items.size - kept.size)
+            } else row
         },
         heroRow = if (tab == DashboardTab.HOME) {
             ordered.heroRow?.let { row -> row.copy(items = row.items.filterNot { it.id in watched }) }

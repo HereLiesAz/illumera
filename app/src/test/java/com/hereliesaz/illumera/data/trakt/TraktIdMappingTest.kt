@@ -100,4 +100,22 @@ class TraktIdMappingTest {
         )
         assertTrue(writes.isEmpty())
     }
+
+    @Test
+    fun parsesMovieAndEpisodeHistoryIds() {
+        assertEquals(ParsedHistoryId("tt1", null, null), parseHistoryId("tt1"))
+        assertEquals(ParsedHistoryId("tt1", 2, 3), parseHistoryId("tt1:2:3:0"))
+        assertEquals(ParsedHistoryId("tmdb:5", 2, 3), parseHistoryId("tmdb:5:2:3"))
+        assertEquals(ParsedHistoryId("tmdb:5", null, null), parseHistoryId("tmdb:5"))
+    }
+
+    @Test
+    fun rewatchedLocalRowStaysWatchedAndTraktImportDoesNotTouchIt() {
+        val local = WatchHistoryEntity(
+            id = "tt1", title = "T", poster = null, position = 10_000L, duration = 100_000L,
+            lastWatched = 5_000L, type = "movie", watched = true
+        )
+        val incoming = TraktWatchedEntry(listOf("tt1"), local.copy(lastWatched = 9_000L, position = 0L))
+        assertTrue(mergeTraktWatchedHistory(listOf(local), listOf(incoming)).isEmpty())
+    }
 }

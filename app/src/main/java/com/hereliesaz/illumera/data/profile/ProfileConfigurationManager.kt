@@ -11,12 +11,16 @@ import com.hereliesaz.illumera.data.model.AddonEntity
 import com.hereliesaz.illumera.data.model.CatalogConfigEntity
 import com.hereliesaz.illumera.data.model.HubRowEntity
 import com.hereliesaz.illumera.data.model.HubRowItemEntity
+import com.hereliesaz.illumera.data.model.ProfileEntity
 import com.hereliesaz.illumera.data.model.WatchHistoryEntity
 import com.hereliesaz.illumera.data.model.stremio.CatalogManifest
 import com.hereliesaz.illumera.data.remote.StremioAddonEntry
 import com.hereliesaz.illumera.data.repository.AddonRepository
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withTimeout
@@ -63,6 +67,8 @@ class ProfileConfigurationManager @Inject constructor(
         private const val KEY_TORRENTIO_SEEDED = "baked_torrentio_v1_"
         private const val KEY_ORIGINALS_SEEDED = "baked_originals_v1_"
         private const val SNAPSHOT_DIR = "profile_snapshots"
+        /** The profile picker's cap; ADD PROFILE (new or fork) is hidden at this count. */
+        const val MAX_PROFILES = 6
         private const val DEFAULT_CINEMETA_MANIFEST_URL = "https://v3-cinemeta.strem.io/manifest.json"
         private const val DEFAULT_CINEMETA_TRANSPORT_URL = "https://v3-cinemeta.strem.io"
     }
@@ -178,7 +184,8 @@ class ProfileConfigurationManager @Inject constructor(
             } else {
                 AppErrors.e(TAG, "Profile snapshot unreadable; profile reset to initial setup")
                 markPendingSetup(profileId)
-                ProfileRuntimeSnapshot()
+                // Watch history is permanent: salvage whatever of it is still readable.
+                ProfileRuntimeSnapshot(watchHistory = recoverHistoryFromCorruptSnapshot(profileId))
             }
         }
         // One-time additive upgrade for existing profiles: never rewrite an addon
@@ -454,20 +461,153 @@ class ProfileConfigurationManager @Inject constructor(
         clearPendingSetup(profileId)
         snapshotFile(profileId).delete()
         prefs.edit().remove("$KEY_DEFAULT_SET_SEEDED$profileId")
-            .remove("$KEY_ORIGINALS_SEEDED$profileId").apply()
-        context.getSharedPreferences("illumera_screen_genres", Context.MODE_PRIVATE).edit()
-            .remove("${profileId}_movies").remove("${profileId}_series")
-            .remove("${profileId}_movies_disabled").remove("${profileId}_series_disabled")
-            .apply()
-        // Library default sort (WatchlistScreen / SettingsScreen) is keyed per profile id;
-        // a later profile reusing the id must not inherit it.
-        context.getSharedPreferences("illumera_watchlist_ui", Context.MODE_PRIVATE).edit()
-            .remove("sort_$profileId")
-            .apply()
+            .remove("$KEY_ORIGINALS_SEEDED$profileId")
+            .remove("$KEY_TORRENTIO_SEEDED$profileId").apply()
+        // Genre prefs (incl. title orders), library sort, row sorts, cinematic audio, taste,
+        // personal rows, auto-played marks, source/track/episode-browse picks and the Trakt
+        // pending store: a later profile reusing the id must not inherit any of it.
+        ProfileScopedPrefs.clearAll(context, profileId)
         stremioAuthManager.clearCredentialsForProfile(profileId)
 
         if (getLastActiveProfileId() == profileId) {
             clearLastActiveProfileId()
+        }
+    }
+
+    /**
+     * Forks [sourceProfileId] into a new profile named [newName], carrying over exactly the
+     * [categories] chosen, each copied completely. The new profile is fully set up (not
+     * pending), is not signed in or activated, and shares nothing mutable with its source
+     * (a custom avatar file is duplicated). On any failure the half-created profile is
+     * removed and the failure returned.
+     *
+     * [connections] copies the data owned by classes that depend on this one (Trakt, debrid,
+     * TorrentClaw, wutch.tv, the queue).
+     */
+    suspend fun forkProfile(
+        sourceProfileId: Int,
+        newName: String,
+        categories: Set<ForkCategory>,
+        connections: ProfileForkConnections? = null
+    ): Result<Int> = withContext(Dispatchers.IO + NonCancellable) {
+        val name = newName.trim()
+        if (name.isEmpty()) {
+            return@withContext Result.failure(IllegalArgumentException("Enter a name for the new profile."))
+        }
+        if (needsInitialSetup(sourceProfileId)) {
+            return@withContext Result.failure(IllegalStateException("Finish setting up that profile before forking it."))
+        }
+        // The live tables only belong to the active profile: persist them first so the fork
+        // doesn't copy a stale snapshot.
+        if (sourceProfileId == getLastActiveProfileId()) {
+            try {
+                saveRuntimeState(sourceProfileId)
+            } catch (_: CancellationException) {
+                // The active profile changed meanwhile; the source's own snapshot is on disk.
+            } catch (e: Exception) {
+                AppErrors.e(TAG, "Couldn't save the source profile before forking", e)
+                return@withContext Result.failure(e)
+            }
+        }
+        // Network-backed defaults are built before any lock is taken or row inserted.
+        val defaults = if (ForkCategory.ADDONS_AND_LAYOUT !in categories) {
+            try { createDefaultRuntimeSnapshot() } catch (e: Exception) {
+                return@withContext Result.failure(e)
+            }
+        } else null
+        // Same lock order as the rest of the app: runtime, then profile mutations.
+        runtimeMutex.withLock {
+            profileMutationCoordinator.serialized {
+                forkProfileLocked(sourceProfileId, name, categories, defaults, connections)
+            }
+        }
+    }
+
+    private suspend fun forkProfileLocked(
+        sourceProfileId: Int,
+        name: String,
+        categories: Set<ForkCategory>,
+        defaults: ProfileRuntimeSnapshot?,
+        connections: ProfileForkConnections?
+    ): Result<Int> {
+        val source = dao.getProfileById(sourceProfileId)
+            ?: return Result.failure(IllegalStateException("That profile no longer exists."))
+        if ((dao.getProfiles().firstOrNull() ?: emptyList()).size >= MAX_PROFILES) {
+            return Result.failure(IllegalStateException("There are already $MAX_PROFILES profiles."))
+        }
+        val sourceSnapshot = when (val read = readSnapshot(sourceProfileId)) {
+            is SnapshotRead.Loaded -> read.snapshot
+            // A legacy profile never snapshotted: only the runtime owner's live tables are its own.
+            SnapshotRead.Missing -> if (dao.getRuntimeOwnerProfileId() == sourceProfileId) {
+                captureRuntimeSnapshot()
+            } else {
+                return Result.failure(IllegalStateException("That profile has no saved data to copy."))
+            }
+            SnapshotRead.Corrupt -> return Result.failure(IllegalStateException("That profile's saved data is unreadable."))
+        }
+
+        var avatarRef = source.avatarRef
+        var duplicatedAvatar: File? = null
+        if (ForkCategory.AVATAR_AND_THEME in categories) {
+            avatarRef = try {
+                ProfileFork.duplicateAvatar(source.avatarRef, File(context.filesDir, "avatars"))
+                    ?: ProfileEntity(name = name).avatarRef
+            } catch (e: Exception) {
+                return Result.failure(e)
+            }
+            if (avatarRef != source.avatarRef) {
+                duplicatedAvatar = File(avatarRef.removePrefix("custom:")).takeIf { avatarRef.startsWith("custom:") }
+            }
+        }
+
+        val newId = try {
+            dao.insertProfile(ProfileFork.buildProfile(source, name, categories, avatarRef)).toInt()
+        } catch (e: Exception) {
+            duplicatedAvatar?.delete()
+            return Result.failure(e)
+        }
+        if (newId <= 0) {
+            duplicatedAvatar?.delete()
+            return Result.failure(IllegalStateException("Couldn't create the profile."))
+        }
+
+        return try {
+            // A reused id must not inherit stale entries from an earlier owner.
+            ProfileScopedPrefs.clearAll(context, newId)
+            writeSnapshot(newId, ProfileFork.buildSnapshot(sourceSnapshot, defaults, categories))
+            val flags = prefs.edit()
+            if (ForkCategory.ADDONS_AND_LAYOUT in categories) {
+                // Inherit deliberate addon removals so the additive upgrades don't undo them.
+                listOf(KEY_DEFAULT_SET_SEEDED, KEY_ORIGINALS_SEEDED, KEY_TORRENTIO_SEEDED).forEach { key ->
+                    flags.putBoolean("$key$newId", prefs.getBoolean("$key$sourceProfileId", false))
+                }
+            } else {
+                flags.putBoolean("$KEY_DEFAULT_SET_SEEDED$newId", true)
+                    .putBoolean("$KEY_ORIGINALS_SEEDED$newId", true)
+            }
+            check(flags.commit()) { "Couldn't save the new profile's settings." }
+            check(ProfileScopedPrefs.copyCategories(context, categories, sourceProfileId, newId)) {
+                "Couldn't copy preferences."
+            }
+            if (ForkCategory.LIBRARY in categories) dao.copyLibraryForProfile(sourceProfileId, newId)
+            if (ForkCategory.TASTE in categories) dao.copyRecentSearchesForProfile(sourceProfileId, newId)
+            if (ForkCategory.STREMIO_ACCOUNT in categories) {
+                check(stremioAuthManager.copyCredentialsBetweenProfiles(sourceProfileId, newId)) {
+                    "Secure storage is unavailable, so the Stremio account couldn't be copied."
+                }
+            } else {
+                stremioAuthManager.clearCredentialsForProfile(newId)
+            }
+            connections?.copy(sourceProfileId, newId, categories)
+            clearPendingSetup(newId)
+            Result.success(newId)
+        } catch (e: Exception) {
+            AppErrors.e(TAG, "Profile fork failed; removing the half-created profile", e)
+            runCatching { connections?.cleanup(newId) }
+            runCatching { deleteProfileState(newId) }
+            runCatching { dao.deleteProfileCascading(newId) }
+            duplicatedAvatar?.delete()
+            Result.failure(e)
         }
     }
 
@@ -815,6 +955,22 @@ class ProfileConfigurationManager @Inject constructor(
             return SnapshotRead.Corrupt
         }
         return SnapshotRead.Loaded(parsed)
+    }
+
+    /**
+     * Best-effort: reads only the `watchHistory` array from the `.corrupt` snapshot kept by
+     * [readSnapshot], row by row, so one bad field elsewhere doesn't cost the whole history.
+     */
+    private fun recoverHistoryFromCorruptSnapshot(profileId: Int): List<WatchHistoryEntity> = try {
+        val corrupt = snapshotFile(profileId).let { File(it.parentFile, "${it.name}.corrupt") }
+        if (!corrupt.exists()) emptyList() else {
+            val root = com.google.gson.JsonParser.parseString(corrupt.readText()).asJsonObject
+            (root.getAsJsonArray("watchHistory")?.toList() ?: emptyList()).mapNotNull {
+                runCatching { gson.fromJson(it, WatchHistoryEntity::class.java) }.getOrNull()
+            }.filter { it.hasPlaybackEvidence() }
+        }
+    } catch (_: Exception) {
+        emptyList()
     }
 
     private fun snapshotFile(profileId: Int): File {

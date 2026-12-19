@@ -91,6 +91,24 @@ data class NextEpisodeInfo(
     val episodeNumber: Int
 )
 
+/**
+ * What the player's info panel says about the playing movie or show (the episode's own details
+ * come from the episode list). [releaseDate] is the full date when known, [year] the fallback.
+ */
+@Immutable
+data class PlayerInfo(
+    val title: String,
+    val releaseDate: String? = null,
+    val year: String? = null,
+    val overview: String? = null,
+    val genres: List<String> = emptyList(),
+    val runtime: String? = null,
+    val imdbRating: String? = null,
+    val ageRating: String? = null,
+    val cast: List<String> = emptyList(),
+    val directors: List<String> = emptyList()
+)
+
 @Immutable
 data class SkipSegmentInfo(
     val introStartMs: Long? = null,

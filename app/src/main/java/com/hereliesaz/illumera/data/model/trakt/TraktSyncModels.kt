@@ -18,13 +18,21 @@ data class TraktWatchlistItem(
 data class TraktMovie(
     val title: String?,
     val year: Int?,
-    val ids: TraktIds
+    val ids: TraktIds,
+    // Present only on `extended=full` responses.
+    val genres: List<String>? = null,
+    val rating: Double? = null,
+    val votes: Int? = null
 )
 
 data class TraktShow(
     val title: String?,
     val year: Int?,
-    val ids: TraktIds
+    val ids: TraktIds,
+    // Present only on `extended=full` responses.
+    val genres: List<String>? = null,
+    val rating: Double? = null,
+    val votes: Int? = null
 )
 
 data class TraktIds(
@@ -44,7 +52,12 @@ data class TraktSyncRequest(
 
 data class TraktSyncItem(
     val ids: TraktIds,
-    val seasons: List<TraktSyncSeason>? = null
+    val seasons: List<TraktSyncSeason>? = null,
+    /** ISO-8601; sent to /sync/history so Trakt records when it was really watched. */
+    @SerializedName("watched_at") val watchedAt: String? = null,
+    /** 1-10; only sent to /sync/ratings. */
+    val rating: Int? = null,
+    @SerializedName("rated_at") val ratedAt: String? = null
 )
 
 data class TraktSyncSeason(
@@ -53,7 +66,8 @@ data class TraktSyncSeason(
 )
 
 data class TraktSyncEpisode(
-    val number: Int
+    val number: Int,
+    @SerializedName("watched_at") val watchedAt: String? = null
 )
 
 /**
@@ -84,7 +98,11 @@ data class TraktSyncNotFound(
 data class TraktLastActivities(
     val watchlist: TraktActivityTimestamp?,
     val episodes: TraktActivityTimestamps?,
-    val movies: TraktActivityTimestamps?
+    val movies: TraktActivityTimestamps?,
+    val shows: TraktActivityTimestamps? = null,
+    val seasons: TraktActivityTimestamps? = null,
+    val lists: TraktActivityTimestamp? = null,
+    val recommendations: TraktActivityTimestamp? = null
 )
 
 data class TraktActivityTimestamp(
@@ -95,7 +113,9 @@ data class TraktActivityTimestamps(
     @SerializedName("watched_at") val watchedAt: String? = null,
     @SerializedName("paused_at") val pausedAt: String? = null,
     @SerializedName("updated_at") val updatedAt: String? = null,
-    @SerializedName("collected_at") val collectedAt: String? = null
+    @SerializedName("collected_at") val collectedAt: String? = null,
+    @SerializedName("rated_at") val ratedAt: String? = null,
+    @SerializedName("hidden_at") val hiddenAt: String? = null
 )
 
 /**
@@ -140,7 +160,10 @@ data class TraktPlaybackEpisode(
  */
 data class TraktWatchedMovie(
     val movie: TraktMovie,
-    @SerializedName("last_watched_at") val lastWatchedAt: String?
+    val plays: Int? = null,
+    @SerializedName("last_watched_at") val lastWatchedAt: String?,
+    @SerializedName("last_updated_at") val lastUpdatedAt: String? = null,
+    @SerializedName("reset_at") val resetAt: String? = null
 )
 
 /**
@@ -148,7 +171,10 @@ data class TraktWatchedMovie(
  */
 data class TraktWatchedShow(
     val show: TraktShow,
+    val plays: Int? = null,
     @SerializedName("last_watched_at") val lastWatchedAt: String?,
+    @SerializedName("last_updated_at") val lastUpdatedAt: String? = null,
+    @SerializedName("reset_at") val resetAt: String? = null,
     val seasons: List<TraktWatchedSeason>?
 )
 
@@ -159,7 +185,35 @@ data class TraktWatchedSeason(
 
 data class TraktWatchedEpisode(
     val number: Int,
+    val plays: Int? = null,
     @SerializedName("last_watched_at") val lastWatchedAt: String?
+)
+
+/** One entry of GET /sync/ratings/movies|shows (rating is 1-10). */
+data class TraktRatingItem(
+    @SerializedName("rated_at") val ratedAt: String?,
+    val rating: Int?,
+    val type: String?,
+    val movie: TraktMovie? = null,
+    val show: TraktShow? = null
+)
+
+/** One entry of GET /users/hidden/{section}. */
+data class TraktHiddenItem(
+    @SerializedName("hidden_at") val hiddenAt: String?,
+    val type: String?,
+    val movie: TraktMovie? = null,
+    val show: TraktShow? = null
+)
+
+/** One entry of GET /sync/history/{type}. */
+data class TraktHistoryItem(
+    val id: Long? = null,
+    @SerializedName("watched_at") val watchedAt: String?,
+    val action: String? = null,
+    val type: String? = null,
+    val movie: TraktMovie? = null,
+    val show: TraktShow? = null
 )
 
 /**

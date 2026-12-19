@@ -7,6 +7,7 @@ import com.hereliesaz.illumera.data.local.AddonDao
 import com.hereliesaz.illumera.data.model.WatchHistoryEntity
 import com.hereliesaz.illumera.data.model.MIN_CONFIRMED_PLAYBACK_MS
 import com.hereliesaz.illumera.data.wutch.WutchManager
+import com.hereliesaz.illumera.data.player.PlayerInfoPreference
 import com.hereliesaz.illumera.data.profile.ProfileConfigurationManager
 import com.hereliesaz.illumera.data.repository.AddonEventDispatcher
 import com.hereliesaz.illumera.data.trakt.TraktScrobbleManager
@@ -52,8 +53,14 @@ class PlayerViewModel @Inject constructor(
     private val stremioLibrarySyncManager: StremioLibrarySyncManager,
     private val profileConfigurationManager: ProfileConfigurationManager,
     // Addon `player` event resource (Stremio protocol), sent alongside Trakt scrobbles.
-    private val addonEvents: AddonEventDispatcher
+    private val addonEvents: AddonEventDispatcher,
+    // Whether the info panel shows with the controls; one setting for every video.
+    private val playerInfoPreference: PlayerInfoPreference
 ) : ViewModel() {
+
+    val infoPanelEnabled: StateFlow<Boolean> get() = playerInfoPreference.enabled
+
+    fun setInfoPanelEnabled(enabled: Boolean) = playerInfoPreference.setEnabled(enabled)
 
     // Where saves and scrobbles run; tests swap in a virtual-time dispatcher.
     internal var ioDispatcher: CoroutineDispatcher = Dispatchers.IO
@@ -167,7 +174,9 @@ class PlayerViewModel @Inject constructor(
                 saved &&
                 profileConfigurationManager.activeProfileId.value == ownerProfileId
             ) {
-                stremioLibrarySyncManager.syncLibrary()
+                // A completed play is pushed to the Stremio account at once, past the 60 s throttle.
+                val completed = duration != null && isCompleted(position, duration, type)
+                stremioLibrarySyncManager.syncLibrary(force = completed)
             }
         }
     }
@@ -196,7 +205,15 @@ class PlayerViewModel @Inject constructor(
                 }
 
                 val completed = isCompleted(safePosition, safeDuration, type)
-                val finalPosition = if (completed) safeDuration else safePosition
+                // Watched is monotonic: a rewatch (or a partial replay) never clears it. Only an
+                // explicit "Mark unwatched" does.
+                val watchedNow = completed || existing?.watched == true
+                val finalPosition = when {
+                    completed -> safeDuration
+                    // Replaying a watched title: keep the replay position for resume, it
+                    // doesn't change the watched flag.
+                    else -> safePosition
+                }
 
                 val entry = WatchHistoryEntity(
                     id = id,
@@ -209,7 +226,7 @@ class PlayerViewModel @Inject constructor(
                     duration = safeDuration,
                     lastWatched = System.currentTimeMillis(),
                     type = type.ifBlank { "movie" },
-                    watched = completed,
+                    watched = watchedNow,
                     scrobbled = existing?.scrobbled ?: traktScrobbleManager.isScrobbled(id)
                 )
                 dao.upsertHistory(entry)
@@ -241,8 +258,9 @@ class PlayerViewModel @Inject constructor(
         if (classifyDuration(type, durationMs) != PlaybackDurationStatus.NORMAL) return
         addonEvents.player(type, id, AddonEventDispatcher.PlayerAction.STOP, positionMs, durationMs)
         enqueueScrobble {
-            traktScrobbleManager.scrobbleStop(id, type, positionMs, durationMs)
-            wutchManager.onPlayback(id, positionMs, finished = isCompleted(positionMs, durationMs, type))
+            val finished = isCompleted(positionMs, durationMs, type)
+            traktScrobbleManager.scrobbleStop(id, type, positionMs, durationMs, completed = finished)
+            wutchManager.onPlayback(id, positionMs, finished = finished)
         }
     }
 
@@ -264,7 +282,20 @@ class PlayerViewModel @Inject constructor(
     suspend fun getResumePosition(id: String): Long {
         return withContext(Dispatchers.IO) {
             val item = dao.getHistoryItem(id)
-            if (item == null || item.watched) 0L else item.position.takeIf { it > 0 } ?: 0L
+            if (item == null || item.watched) 0L
+            else resumePositionFor(item.position, item.duration)
         }
     }
+}
+
+/**
+ * Where to resume a title saved at [positionMs] of [durationMs]. A position at or near the end
+ * (the last ~5 minutes, at most a tenth of a short title) starts over instead: resuming there
+ * played a few seconds, ended at once and made autoplay skip a title the viewer was rewatching.
+ */
+internal fun resumePositionFor(positionMs: Long, durationMs: Long?): Long {
+    if (positionMs <= 0L) return 0L
+    val duration = durationMs?.takeIf { it > 0L } ?: return positionMs
+    val endWindowMs = minOf(5 * 60_000L, duration / 10)
+    return if (positionMs >= duration - endWindowMs) 0L else positionMs
 }

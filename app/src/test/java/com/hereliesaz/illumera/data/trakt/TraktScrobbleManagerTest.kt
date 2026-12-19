@@ -24,7 +24,7 @@ class TraktScrobbleManagerTest {
         every { auth.getAccessToken() } answers { token }
         coEvery { api.scrobblePause(any()) } returns mockk<Response<okhttp3.ResponseBody>>(relaxed = true)
 
-        val manager = TraktScrobbleManager(api, auth, dao)
+        val manager = TraktScrobbleManager(api, auth, dao, mockk(relaxed = true), mockk(relaxed = true))
 
         manager.scrobblePause("tt1", "movie", 10_000L, 100_000L)
         token = "token-b"
@@ -43,7 +43,7 @@ class TraktScrobbleManagerTest {
         every { auth.getAccessToken() } returns "token-a"
         coEvery { api.scrobbleStart(any()) } throws CancellationException("cancel scrobble")
 
-        val manager = TraktScrobbleManager(api, auth, dao)
+        val manager = TraktScrobbleManager(api, auth, dao, mockk(relaxed = true), mockk(relaxed = true))
 
         var cancelled = false
         try {

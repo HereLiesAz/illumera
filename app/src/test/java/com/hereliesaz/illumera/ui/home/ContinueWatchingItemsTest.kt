@@ -84,6 +84,24 @@ class ContinueWatchingItemsTest {
         )
     }
 
+    @Test
+    fun dismissedTitlesStayOutUntilWatchedAgain() {
+        val history = listOf(
+            entry("tt9", "movie", lastWatched = 100),
+            entry("tt1:1:1", "series", lastWatched = 200, seriesId = "tt1"),
+            entry("tt2:1:1", "series", lastWatched = 300, seriesId = "tt2"),
+        )
+        val dismissed = mapOf("tt9" to 150L, "tt1" to 200L, "tt2" to 250L, "tt3" to 400L)
+        val items = buildContinueWatchingItems(
+            history,
+            listOf(nextUp("tt3", 350), nextUp("tt4", 100)),
+            dismissed
+        )
+        // tt9 and tt1 were dismissed after their last play; tt2 was played after; tt3's next-up
+        // predates its dismissal; tt4 was never dismissed.
+        assertEquals(listOf("tt2", "tt4"), items.map { it.id })
+    }
+
     private fun entry(
         id: String,
         type: String,

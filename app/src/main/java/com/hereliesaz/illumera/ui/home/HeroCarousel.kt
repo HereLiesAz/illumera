@@ -17,6 +17,7 @@ import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.*
+import com.hereliesaz.illumera.ui.components.shimmer
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import com.hereliesaz.illumera.ui.navigation.focus.LocalFocusMemory
@@ -280,12 +281,16 @@ fun HeroCarousel(
                         .allowHardware(true)
                         .build()
                 }
+                var artSettled by remember(request) { mutableStateOf(false) }
                 Box(modifier = Modifier.fillMaxSize()) {
+                    if (!artSettled) Box(Modifier.fillMaxSize().shimmer())
                     AsyncImage(
                         model = request,
                         contentDescription = null,
                         contentScale = ContentScale.Crop,
                         alignment = Alignment.TopCenter,
+                        onSuccess = { artSettled = true },
+                        onError = { artSettled = true },
                         modifier = Modifier
                             .fillMaxSize()
                             .drawWithCache {

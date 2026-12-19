@@ -309,5 +309,8 @@ class SearchViewModelTest {
         assertEquals("", viewModel.state.value.completedQuery)
     }
 
-    private fun newViewModel() = SearchViewModel(repository, dao, profileManager, torrentClaw)
+    private fun newViewModel() = SearchViewModel(
+        repository, dao, profileManager, torrentClaw,
+        io.mockk.mockk<com.hereliesaz.illumera.data.taste.HiddenTitlesStore>(relaxed = true)
+    )
 }

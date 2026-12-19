@@ -92,3 +92,18 @@ internal fun mergeTraktWatchedHistory(
     }
     return writes.values.toList()
 }
+
+/** A watched-history id split into its title and, for episodes, season/episode. */
+internal data class ParsedHistoryId(val titleId: String, val season: Int?, val episode: Int?)
+
+/** "tt1" → movie; "tt1:2:3" / "tmdb:5:2:3[:idx]" → episode. */
+internal fun parseHistoryId(id: String): ParsedHistoryId {
+    val parts = normalizePlaybackId(id).split(":")
+    val n = titleIdPartCount(parts)
+    if (parts.size == n + 2) {
+        val s = parts[n].toIntOrNull()
+        val e = parts[n + 1].toIntOrNull()
+        if (s != null && e != null) return ParsedHistoryId(parts.take(n).joinToString(":"), s, e)
+    }
+    return ParsedHistoryId(parts.take(n).joinToString(":").ifEmpty { id }, null, null)
+}

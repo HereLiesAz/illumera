@@ -52,6 +52,7 @@ class LibraryRefreshService : Service() {
     @Inject lateinit var profileConfigurationManager: ProfileConfigurationManager
     @Inject lateinit var traktAuthManager: TraktAuthManager
     @Inject lateinit var traktSyncManager: TraktSyncManager
+    @Inject lateinit var traktIntegration: com.hereliesaz.illumera.data.trakt.TraktIntegration
     @Inject lateinit var wutchManager: WutchManager
 
     private val serviceJob = SupervisorJob()
@@ -196,6 +197,10 @@ class LibraryRefreshService : Service() {
 
         // Trakt refreshes are only attempted when the user connected Trakt.
         if (traktAuthManager.getAccessToken() != null) {
+            val failuresBeforeTrakt = failures.size
+            updateNotification("Sending pending Trakt changes…")
+            refreshResult { traktIntegration.drainPending() }
+                .onFailure { failures += "Trakt pending changes: ${it.message ?: "sync failed"}" }
             updateNotification("Syncing Trakt watchlist…")
             traktSyncManager.syncWatchlist()
                 .onFailure {
@@ -216,6 +221,8 @@ class LibraryRefreshService : Service() {
                     failures += "Trakt history: ${it.message ?: "sync failed"}"
                     Log.w(TAG, "Trakt history sync failed", it)
                 }
+            // What Settings > Trakt shows as the last sync / last error.
+            traktIntegration.recordSync(failures.drop(failuresBeforeTrakt).firstOrNull())
         }
 
         if (wutchManager.isConnected()) {

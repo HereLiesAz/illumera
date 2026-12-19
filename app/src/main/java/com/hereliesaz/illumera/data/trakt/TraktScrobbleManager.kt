@@ -29,11 +29,14 @@ import javax.inject.Singleton
 class TraktScrobbleManager @Inject constructor(
     private val traktSyncApi: TraktSyncApiService,
     private val traktAuthManager: TraktAuthManager,
-    private val dao: AddonDao
+    private val dao: AddonDao,
+    private val profileConfigurationManager: com.hereliesaz.illumera.data.profile.ProfileConfigurationManager,
+    private val historyOutbox: TraktHistoryOutbox
 ) {
     companion object {
         private const val TAG = "TraktScrobble"
         private const val MIN_SCROBBLE_INTERVAL_MS = 5_000L
+        private const val TRAKT_SCROBBLE_WATCHED_PERCENT = 80.0
     }
 
     private val pauseDebounceLock = Any()
@@ -94,20 +97,39 @@ class TraktScrobbleManager @Inject constructor(
      * Called when playback stops (user exits player).
      * If progress >= threshold, Trakt automatically marks the item as watched.
      */
-    suspend fun scrobbleStop(playbackId: String, mediaType: String, positionMs: Long, durationMs: Long) {
+    suspend fun scrobbleStop(
+        playbackId: String,
+        mediaType: String,
+        positionMs: Long,
+        durationMs: Long,
+        completed: Boolean = false
+    ) {
         if (!shouldScrobble()) return
         val progress = calculateProgress(positionMs, durationMs)
         val request = buildRequest(playbackId, mediaType, progress) ?: return
 
-        withContext(Dispatchers.IO) {
-            try {
-                val response = traktSyncApi.scrobbleStop(request)
-                Log.d(TAG, "stop: ${response.code()} progress=${"%.1f".format(progress)}%")
-                if (!response.isSuccessful) Log.w(TAG, "stop error: ${response.errorBody()?.string()}")
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (e: Exception) {
-                com.hereliesaz.illumera.crash.AppErrors.w(TAG, "stop failed for $playbackId", e)
+        var accepted = false
+        try {
+            withContext(Dispatchers.IO) {
+                try {
+                    val response = traktSyncApi.scrobbleStop(request)
+                    Log.d(TAG, "stop: ${response.code()} progress=${"%.1f".format(progress)}%")
+                    if (!response.isSuccessful) Log.w(TAG, "stop error: ${response.errorBody()?.string()}")
+                    accepted = response.isSuccessful
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (e: Exception) {
+                    com.hereliesaz.illumera.crash.AppErrors.w(TAG, "stop failed for $playbackId", e)
+                }
+            }
+        } finally {
+            // Trakt only records a watch from a scrobble stop at >= 80%, and not at all when the
+            // stop failed. The player's own completion rule is authoritative: queue an explicit
+            // history add (drained by the next sync) so a finished play is never lost.
+            if (completed && (!accepted || progress < TRAKT_SCROBBLE_WATCHED_PERCENT)) {
+                profileConfigurationManager.getLastActiveProfileId()?.let {
+                    historyOutbox.mark(it, playbackId, TraktHistoryOutbox.Op.ADD)
+                }
             }
         }
     }

@@ -36,6 +36,8 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import com.hereliesaz.illumera.ui.components.toActionTarget
+import com.hereliesaz.illumera.ui.util.longPressClick
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -219,10 +221,9 @@ private fun HeroSection(person: TmdbPersonDetail, accentColor: Color, textColor:
                 .border(1.dp, Color.White.copy(0.1f), photoShape)
         ) {
             if (person.profilePhoto != null) {
-                AsyncImage(
+                com.hereliesaz.illumera.ui.components.ArtImage(
                     model = person.profilePhoto,
                     contentDescription = person.name,
-                    contentScale = ContentScale.Crop,
                     modifier = Modifier.fillMaxSize().clip(photoShape)
                 )
             } else {
@@ -282,13 +283,17 @@ private fun HeroSection(person: TmdbPersonDetail, accentColor: Color, textColor:
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun FilmographySection(
-    credits: List<TmdbMetaPreview>,
+    allCredits: List<TmdbMetaPreview>,
     accentColor: Color,
     textColor: Color,
     onNavigateToDetails: (String, String, Int) -> Unit,
     focusMemory: FocusMemory,
     initialFocusRequester: FocusRequester? = null
 ) {
+    // Titles removed with the card menu's Remove leave the filmography at once.
+    val hidden by hiltViewModel<com.hereliesaz.illumera.ui.components.MediaActionsViewModel>()
+        .hiddenIds.collectAsStateWithLifecycle()
+    val credits = remember(allCredits, hidden) { allCredits.filterNot { "tmdb:${it.tmdbId}" in hidden } }
     // Nothing to show: render nothing, so the empty row neither shows nor traps focus.
     if (credits.isEmpty()) return
     val density = LocalDensity.current
@@ -369,6 +374,7 @@ private fun FilmographyCard(
     val isFocused by interactionSource.collectIsFocusedAsState()
     val cardShape = if (roundCorners) RoundedCornerShape(if (isFocused) 16.dp else 12.dp) else RectangleShape
     val scale by animateFloatAsState(if (isFocused) 1.05f else 1f, label = "filmScale")
+    var menuExpanded by remember { mutableStateOf(false) }
 
     Box(
         modifier = modifier
@@ -382,14 +388,19 @@ private fun FilmographyCard(
                 color = if (isFocused) accentColor else Color.Transparent,
                 shape = cardShape
             )
-            .clickable(interactionSource = interactionSource, indication = null) { onClick() }
+            .longPressClick(onClick = onClick, onLongClick = { menuExpanded = true })
             .focusable(interactionSource = interactionSource)
     ) {
+        // Composed only once the menu is first opened.
+        com.hereliesaz.illumera.ui.components.LazyMediaCardActionMenu(
+            target = remember(item) { item.toActionTarget() },
+            expanded = menuExpanded,
+            onDismissRequest = { menuExpanded = false }
+        )
         if (item.poster != null) {
-            AsyncImage(
+            com.hereliesaz.illumera.ui.components.ArtImage(
                 model = item.poster,
                 contentDescription = item.name,
-                contentScale = ContentScale.Crop,
                 modifier = Modifier.fillMaxSize().clip(cardShape)
             )
         } else {

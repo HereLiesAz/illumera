@@ -370,7 +370,8 @@ private fun GridViewContent(
                         }
                     }
                     
-                    LumeraCard(
+                    androidx.compose.runtime.CompositionLocalProvider(com.hereliesaz.illumera.ui.components.LocalCardRemoveContext provides if (title == "Continue Watching") com.hereliesaz.illumera.ui.components.RemoveContext.ContinueWatching else com.hereliesaz.illumera.ui.components.RemoveContext.HideTitle) {
+LumeraCard(
                         title = item.name,
                         posterUrl = item.poster,
                         onClick = { onMovieClick(item) },
@@ -460,6 +461,7 @@ private fun GridViewContent(
                             .focusRequester(effectiveRequester)
                             .restorableFocus(gridItemKey(index), focusMemory)
                     )
+}
                 }
             }
         }

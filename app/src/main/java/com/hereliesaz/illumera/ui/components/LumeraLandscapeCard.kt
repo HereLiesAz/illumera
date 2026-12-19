@@ -169,11 +169,16 @@ fun LumeraLandscapeCard(
                 CardImages.landscape(context, imageUrl, density)
             }
 
+            // Shimmer (the shared, draw-only clock) until art arrives or fails; the image paints over it.
+            var artSettled by remember(imageRequest) { mutableStateOf(false) }
             Box(modifier = Modifier.fillMaxSize()) {
+                if (!artSettled) Box(Modifier.fillMaxSize().shimmer())
                 AsyncImage(
                     model = imageRequest,
                     contentDescription = title,
                     contentScale = ContentScale.Crop,
+                    onSuccess = { artSettled = true },
+                    onError = { artSettled = true },
                     // No .clip/.background here: Surface already clips its content to its
                     // shape and paints the same surface colour behind it.
                     modifier = Modifier.fillMaxSize()

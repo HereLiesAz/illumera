@@ -71,6 +71,31 @@ class TorrentClawIntegration @Inject constructor(
     }
 
     /**
+     * Copies the enabled flag and API key from one profile to another (profile fork). Returns
+     * false when the encrypted key store is unavailable, so a fork never half-copies a key.
+     */
+    fun copyForProfile(sourceProfileId: Int, targetProfileId: Int): Boolean {
+        val key = try {
+            secrets.getString(apiKeyName(sourceProfileId), null)
+        } catch (e: Exception) {
+            return false
+        }
+        val secretsOk = runCatching {
+            val editor = secrets.edit()
+            if (key != null) editor.putString(apiKeyName(targetProfileId), key)
+            else editor.remove(apiKeyName(targetProfileId))
+            editor.commit()
+        }.getOrDefault(false)
+        if (!secretsOk) return false
+        preferences.edit().apply {
+            if (preferences.contains(enabledKey(sourceProfileId))) {
+                putBoolean(enabledKey(targetProfileId), preferences.getBoolean(enabledKey(sourceProfileId), false))
+            } else remove(enabledKey(targetProfileId))
+        }.commit()
+        return true
+    }
+
+    /**
      * Profile deletion must erase discovery preferences and credentials before SQLite can
      * reuse the ID for a different person.
      */

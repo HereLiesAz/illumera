@@ -81,7 +81,11 @@ import com.hereliesaz.illumera.ui.util.rememberIsTvDevice
 import com.hereliesaz.illumera.ui.theme.DefaultThemes
 import com.hereliesaz.illumera.ui.theme.LumeraTheme
 import com.hereliesaz.illumera.ui.theme.ThemeManager
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
+import com.hereliesaz.illumera.data.profile.ForkCategory
+import com.hereliesaz.illumera.data.profile.ProfileConfigurationManager
 import kotlinx.coroutines.launch
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
@@ -200,6 +204,10 @@ fun ProfileSelectorView(
     var showCopyFromDialog by remember { mutableStateOf(false) }
     var showScratchConfirmDialog by remember { mutableStateOf(false) }
     var showStremioConnectDialog by remember { mutableStateOf(false) }
+    var showNewProfileChoice by remember { mutableStateOf(false) }
+    var showForkSourceDialog by remember { mutableStateOf(false) }
+    var forkSource by remember { mutableStateOf<ProfileEntity?>(null) }
+    var forkError by remember { mutableStateOf<String?>(null) }
     val isInitializingProfile by viewModel.isInitializingProfile.collectAsStateWithLifecycle()
     val setupSocialLoginState by viewModel.setupSocialLoginState.collectAsStateWithLifecycle()
 
@@ -261,9 +269,9 @@ fun ProfileSelectorView(
                 )
             }
 
-            // Only show Add button if under 6 profiles
-            if (profiles.size < 6) {
-                AddProfileCard(onClick = onAdd)
+            // Only show Add button while under the profile cap
+            if (profiles.size < ProfileConfigurationManager.MAX_PROFILES) {
+                AddProfileCard(onClick = { showNewProfileChoice = true })
             }
         }
     }
@@ -280,6 +288,65 @@ fun ProfileSelectorView(
                 onDelete(activeProfileForOptions!!)
                 activeProfileForOptions = null
             }
+        )
+    }
+
+    if (showNewProfileChoice) {
+        NewProfileChoiceDialog(
+            canFork = profiles.isNotEmpty(),
+            onNewProfile = {
+                showNewProfileChoice = false
+                onAdd()
+            },
+            onFork = {
+                showNewProfileChoice = false
+                forkError = null
+                showForkSourceDialog = true
+            },
+            onDismiss = { showNewProfileChoice = false }
+        )
+    }
+
+    if (showForkSourceDialog) {
+        ForkSourceDialog(
+            profiles = profiles,
+            onSelect = { source ->
+                showForkSourceDialog = false
+                forkSource = source
+            },
+            onBack = {
+                showForkSourceDialog = false
+                showNewProfileChoice = true
+            },
+            onDismiss = { showForkSourceDialog = false }
+        )
+    }
+
+    val forkSourceProfile = forkSource
+    if (forkSourceProfile != null) {
+        val sourceHasStremioAccount by produceState(initialValue = true, forkSourceProfile.id) {
+            value = withContext(Dispatchers.IO) { viewModel.hasStremioAccount(forkSourceProfile.id) }
+        }
+        ForkOptionsDialog(
+            sourceName = forkSourceProfile.name,
+            sourceHasStremioAccount = sourceHasStremioAccount,
+            isLoading = isInitializingProfile,
+            errorMessage = forkError,
+            onFork = { name, categories ->
+                forkError = null
+                viewModel.forkProfile(forkSourceProfile.id, name, categories) { result ->
+                    result.fold(
+                        // Back to the picker: the fork isn't signed in or selected.
+                        onSuccess = { forkSource = null },
+                        onFailure = { forkError = it.message ?: "Couldn't fork the profile." }
+                    )
+                }
+            },
+            onBack = {
+                forkSource = null
+                showForkSourceDialog = true
+            },
+            onDismiss = { forkSource = null }
         )
     }
 
@@ -411,6 +478,205 @@ fun ProfileSelectorView(
                 }
             }
         )
+    }
+}
+
+@Composable
+private fun NewProfileChoiceDialog(
+    canFork: Boolean,
+    onNewProfile: () -> Unit,
+    onFork: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    Dialog(onDismissRequest = onDismiss) {
+        Box(
+            modifier = Modifier
+                .width(rememberDialogWidth(520))
+                .clip(RoundedCornerShape(24.dp))
+                .background(MaterialTheme.colorScheme.background)
+                .border(2.dp, Color(0xFF333333), RoundedCornerShape(24.dp))
+                .padding(32.dp)
+        ) {
+            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                Text(
+                    text = "Add Profile",
+                    style = MaterialTheme.typography.headlineSmall,
+                    color = MaterialTheme.colorScheme.onBackground
+                )
+                Spacer(Modifier.height(24.dp))
+                VoidButton(text = "New Profile", onClick = onNewProfile, modifier = Modifier.fillMaxWidth())
+                Spacer(Modifier.height(12.dp))
+                VoidButton(
+                    text = if (canFork) "Fork from Existing" else "No Profile To Fork",
+                    onClick = onFork,
+                    enabled = canFork,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Spacer(Modifier.height(12.dp))
+                VoidButton(text = "Cancel", onClick = onDismiss, modifier = Modifier.fillMaxWidth())
+            }
+        }
+    }
+}
+
+@Composable
+private fun ForkSourceDialog(
+    profiles: List<ProfileEntity>,
+    onSelect: (ProfileEntity) -> Unit,
+    onBack: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    Dialog(onDismissRequest = onDismiss) {
+        Box(
+            modifier = Modifier
+                .width(rememberDialogWidth(560))
+                .clip(RoundedCornerShape(24.dp))
+                .background(MaterialTheme.colorScheme.background)
+                .border(2.dp, Color(0xFF333333), RoundedCornerShape(24.dp))
+                .padding(32.dp)
+        ) {
+            Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                modifier = Modifier.verticalScroll(rememberScrollState())
+            ) {
+                Text(
+                    text = "Fork from Existing",
+                    style = MaterialTheme.typography.headlineSmall,
+                    color = MaterialTheme.colorScheme.onBackground
+                )
+                Spacer(Modifier.height(10.dp))
+                Text(
+                    text = "Which profile should the new one start from?",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = Color.Gray
+                )
+                Spacer(Modifier.height(20.dp))
+                profiles.forEach { profile ->
+                    VoidButton(text = profile.name, onClick = { onSelect(profile) }, modifier = Modifier.fillMaxWidth())
+                    Spacer(Modifier.height(10.dp))
+                }
+                VoidButton(text = "Back", onClick = onBack, modifier = Modifier.fillMaxWidth())
+            }
+        }
+    }
+}
+
+@Composable
+private fun ForkOptionsDialog(
+    sourceName: String,
+    sourceHasStremioAccount: Boolean,
+    isLoading: Boolean,
+    errorMessage: String?,
+    onFork: (name: String, categories: Set<ForkCategory>) -> Unit,
+    onBack: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    var name by remember(sourceName) { mutableStateOf("$sourceName (copy)") }
+    var selected by remember { mutableStateOf(ForkCategory.ALL) }
+
+    Dialog(onDismissRequest = { if (!isLoading) onDismiss() }) {
+        Box(
+            modifier = Modifier
+                .width(rememberDialogWidth(600))
+                .clip(RoundedCornerShape(24.dp))
+                .background(MaterialTheme.colorScheme.background)
+                .border(2.dp, Color(0xFF333333), RoundedCornerShape(24.dp))
+                .padding(32.dp)
+        ) {
+            Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                modifier = Modifier.verticalScroll(rememberScrollState())
+            ) {
+                Text(
+                    text = "Fork \"$sourceName\"",
+                    style = MaterialTheme.typography.headlineSmall,
+                    color = MaterialTheme.colorScheme.onBackground
+                )
+                Spacer(Modifier.height(10.dp))
+                Text(
+                    text = "Everything you leave checked is copied in full, so there is nothing to sign in to again.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = Color.Gray,
+                    textAlign = TextAlign.Center
+                )
+                Spacer(Modifier.height(16.dp))
+                ProfileWizardTextField(
+                    value = name,
+                    onValueChange = { name = it },
+                    placeholder = "Profile name",
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Spacer(Modifier.height(12.dp))
+
+                ForkCategory.entries.forEach { category ->
+                    val checked = category in selected
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(8.dp))
+                            .clickable(enabled = !isLoading) {
+                                selected = if (checked) selected - category else selected + category
+                            }
+                            .padding(vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Checkbox(
+                            checked = checked,
+                            onCheckedChange = {
+                                if (!isLoading) selected = if (it) selected + category else selected - category
+                            },
+                            enabled = !isLoading
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Column {
+                            Text(
+                                text = category.label,
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onBackground
+                            )
+                            Text(
+                                text = category.description,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = Color.Gray
+                            )
+                        }
+                    }
+                }
+
+                if (!sourceHasStremioAccount && ForkCategory.STREMIO_ACCOUNT in selected) {
+                    Spacer(Modifier.height(8.dp))
+                    Text(
+                        text = "\"$sourceName\" isn't signed in to Stremio, so there is no account to carry over.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = Color(0xFFFFB74D)
+                    )
+                }
+                if (errorMessage != null) {
+                    Spacer(Modifier.height(8.dp))
+                    Text(
+                        text = errorMessage,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error
+                    )
+                }
+
+                Spacer(Modifier.height(20.dp))
+                if (isLoading) {
+                    CircularProgressIndicator()
+                    Spacer(Modifier.height(12.dp))
+                    Text(text = "Forking profile…", style = MaterialTheme.typography.bodyMedium, color = Color.Gray)
+                } else {
+                    VoidButton(
+                        text = "Fork Profile",
+                        onClick = { onFork(name, selected) },
+                        enabled = name.isNotBlank(),
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Spacer(Modifier.height(12.dp))
+                    VoidButton(text = "Back", onClick = onBack, modifier = Modifier.fillMaxWidth())
+                }
+            }
+        }
     }
 }
 

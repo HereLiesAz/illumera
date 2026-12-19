@@ -161,6 +161,11 @@ The single source of truth for whether a history row represents a real play is `
 
 Continue Watching, `SimilarTitlesEngine` (More Like This / Because You Watched), history-only Watchlist Library entries, and history-based Queue suggestions all apply the same evidence rule. For existing installations, `AddonDao.pruneUnplayedHistory()` removes legacy unplayed rows on the Home load under the active-profile runtime lock; `replaceRuntimeState` filters both incoming snapshots and live same-profile merges, and `captureRuntimeSnapshot` saves only confirmed entries. No bookmark is removed, and explicitly watched entries with unknown duration remain valid. A future imported title can enter history normally once actual playback occurs.
 
+**Watched-state semantics (permanent).** A title or episode counts as watched indefinitely. Watched is a monotonic union of local history, Trakt and the Stremio account: a rewatch (`PlayerViewModel.persistProgressForProfile`) keeps `watched=true`; `replaceRuntimeState` merges keep a watched flag from either side; remote absence or removal never implies unwatched. Only an explicit *Mark unwatched* clears it, and that is pushed to connected services at once.
+- **Trakt:** `TraktSyncManager` no longer deletes local watched rows missing from `/sync/watched`; it re-queues them for push with `watched_at = lastWatched`. Every watched push (`pushMovieWatched`, `pushEpisodeWatched`, `pushSeriesEpisodesWatched`) returns whether Trakt confirmed; callers set `scrobbled` only then. Unconfirmed changes (also a completed play whose scrobble stop was not accepted or ended below Trakt's 80 % rule) wait in the durable `TraktHistoryOutbox` (SharedPreferences, per profile, latest entry per id wins) and are drained at the start of every `checkAndSync`/worker run and watchlist sync. A queued unwatch beats Trakt's still-watched state on import. First connect pushes local watched history missing on Trakt, then pulls. `/sync/watched` calls honour Retry-After, and a failed or 429 fetch skips the reverse step. `/sync/playback` absence never deletes local in-progress rows.
+- **Stremio account:** a remote `removed`/`temp` library item only drops the app-owned watchlist bookmark, never history. Push is read-modify-write (`datastoreGetRaw` + `datastorePut(rawBase)`): `timesWatched`, `flaggedWatched`, watched time only grow, unknown fields are preserved, and any watched episode marks the series watched. Pull merges per field: remote watched upgrades a newer local row, never downgrades; a local unwatch newer than the remote copy (history tombstone) is respected. A completed play forces an immediate library sync instead of waiting for the 60 s throttle. `removed=true` is never pushed for a title that still has history. Per-episode `state.watched` bitfield (`StremioWatchedBitField`) is **unverified** against stremio-core and disabled by `STREMIO_WATCHED_BITFIELD_UNVERIFIED_ENABLED`.
+- **Profiles:** an unreadable profile snapshot that is not the active profile's now salvages its `watchHistory` rows from the `.corrupt` copy instead of resetting history.
+
 **Validation:** regression tests for unplayed Stremio bookmark import, newer metadata not overwriting measured playback, 0/0 cleanup without losing saved bookmarks or watched markers, snapshot non-resurrection, and Continue Watching rejection. Physical device and connected-account checks remain pending.
 
 ## Watchlist and Stremio Library
@@ -347,6 +352,15 @@ sorting or preference read. Tests: `HomeDisplayTest` (filtering, sorting, stable
 **Baked addons** (`data/profile/BakedAddons.kt`): Cinemeta, Streaming Catalogs and Torrentio ship their manifests in `assets/baked_addons/`. A fresh profile gets their catalogs even when the providers are unreachable; an existing profile whose baked addon was stored without catalogs is repaired on load (`withBakedCatalogs`). Stremio account sync, and Reset Stremio sync, never prune them.
 
 **Personal rows** (`data/recommend/SimilarTitlesEngine.kt`): Home shows up to two rows, *More like ‹most recently watched›* and *Because you watched ‹a different title›* (a Loved one if any, otherwise a random recent one, so it varies). Candidates come from TMDB recommendations, TMDB similar and Trakt related (public endpoint; no Trakt sign-in needed), ranked by source agreement, genre overlap with the seed, rating proximity, overall quality and the genres of Loved (×3) / Liked (×1) titles. Seeds are only titles the viewer chose to play: `AutoPlayedStore` keeps, per profile, the titles the queue started and the titles the viewer picked, and a title the viewer picked is never re-marked as auto-played by a later queue play. Watched, disliked and seed titles are excluded; a row with fewer than six titles is omitted. Rows are rebuilt only when the recent-history head changes. They are appended to `mixedRows` (so their indices never shift catalog focus keys) and sorted to the top.
+
+**Recommendation signals** (`data/recommend/TraktSignalStore.kt`, `TasteProfile.kt`, `data/trakt/TraktSignalSyncer.kt`). Beyond watched flags, the Trakt and Stremio accounts feed one per-profile store (`illumera_trakt_signals`, key `p<id>_signals`, JSON; copied by the fork's *Taste* category, erased with the profile):
+- **Trakt**: ratings (`sync/ratings/movies|shows`, 1-10), hidden items (`users/hidden/{recommendations,dropped,calendar,progress_watched}`), per-title plays and last watched (`/sync/watched`, recorded from the same fetches the next-up sync already makes), first/last watched dates (paged `sync/history/{movies,episodes}`, continuing from the newest date seen), and genres (`extended=full`). Each pull is gated by `sync/last_activities` timestamps persisted in the store, so a restart does not refetch. Every call goes through `TraktRateLimiter` (Retry-After on 429).
+- **Stremio**: `timesWatched`, `overallTimeWatched`, completion and `removed` per library item, recorded as the library sync applies remote items.
+- **Disconnect**: disconnecting Trakt clears the Trakt part of the store (ratings, hidden, plays, dates, cursors) and queued rating writes; signing out of Stremio (`clearSyncState`) clears the Stremio part.
+- **`TasteProfile`** (pure): `affinity` = rating-5.5 + verdict weight x0.5 + rewatch bonus (0.75 per extra watch, max 3) + recency decay (2, half-life 90 days) + Stremio completion - 2 if the account dropped the title. A rating beats recency; with no signals the order is plain recency. Hard excludes (never suggested): hidden from recommendations, dropped shows, Stremio-removed, rating <= 4, Don't like. A dropped show or rating <= 4 also never seeds a row; a Stremio-removed title that was watched still can, at low affinity.
+- **Consumers**: `SimilarTitlesEngine` (seed order by affinity, genre weights from rated titles without TMDB lookups, exclusions; row cache key includes the exclusion set; `signalVersion` makes Home rebuild rows), `QueueManager` (excludes, orders each rating tier by affinity instead of alphabet, reads the cached Trakt watched snapshot instead of refetching it per refresh, `recommendations?ignore_collected&ignore_watchlisted`), and `TmdbMetadataService.fetchRecommendations` (Details and More like this: filtered and re-ranked by genre affinity).
+- Unverified Trakt details (from memory, never run against the API): the `users/hidden/{section}` sections and `type` values (`dropped` is queried for shows only), `sync/history/episodes` (used instead of `/shows`), `X-Pagination-Page-Count`, the `ignore_collected` / `ignore_watchlisted` parameters, `last_activities` fields `rated_at` / `hidden_at`, and `POST sync/ratings(/remove)` bodies.
+
 
 **Taste** (`data/taste/TasteStore.kt`): the card long-press menu adds **Love**, **Like** and **Don't like** (choosing the active one again clears it). Verdicts are per profile. Love also adds the title to the Trakt library when connected. Don't like removes the title from every Home/Movies/Series row and the Hero, the Details and screen-level *More like this* lists (matched by a stored `tmdb:` id) and Queue suggestions (including refills) immediately; Search is deliberately unaffected. Details shows the same three verdicts as buttons.
 
@@ -672,3 +686,66 @@ sources are not preempted: a ready debrid source still waits for them to fail.
 
 This estimates source startup after discovery, not addon discovery latency or
 post-start rebuffering. Network bandwidth is the OS link estimate, not a speed test.
+
+
+## Placeholders and shimmer
+
+- `ui/components/Shimmer.kt`: one shared clock for the whole app (`rememberShimmerPhase()`, provided once as `LocalShimmerPhase` at the `MainActivity` root, so every screen's cards sweep in unison). `Modifier.shimmer()` only reads the phase in the draw phase, so shimmering cards are repainted, never recomposed, and no card owns an animation. Animator scale 0 disables the sweep (static dark base). Cards (`LumeraCard`, `LumeraLandscapeCard`, `HubCard`, hero) draw the shimmer under their `AsyncImage` until it reports success or error.
+- Hide Watched: `displayStateFor` records `CategoryRow.hiddenCount` for rows it emptied. `HomeScreen` keeps such rows (`visibleMixedRows`, `simpleRows`), asks for more titles once per change, and draws `PlaceholderRow` (landscape-sized, non-focusable cards; title controls remain so the filter can be switched back). After 8 s with nothing new it settles to a still strip. Pure rules: `rowPlaceholderMode`, `placeholderCount` (tests: `ShimmerTest`, `HideWatchedHiddenCountTest`).
+
+## Integration checklist
+
+Where each feature is wired. A feature listed here is integrated on every surface named; a surface not named is deliberately out of scope.
+
+- **Shimmer / placeholders.** Clock: one `LocalShimmerPhase` at the `MainActivity` root. Art slots: `LumeraCard` (Home, Shows, Movies, Search, Watchlist, Queue, grids), `LumeraLandscapeCard`, `HubCard`, `HeroCarousel`, `PosterCard` (Studio rails, More like this), `RecommendationCard` (Details), and `ArtImage` (cast photos and filmography on Details/Cast, episode thumbnails in the Details sidebar, cast-page photo). Not shimmered by design: full-bleed backdrops and the inline preview (they sit over the poster), logos, avatars and nav icons.
+- **Hide Watched placeholder rows.** `displayStateFor` sets `hiddenCount` for Home, Movies and Series; `HomeScreen` renders `PlaceholderRow` in both the cinematic layout and the simple layout. Grids opened from "view more" are not filtered by Hide Watched (they show every title with its watched badge).
+- **Hide Watched eye.** `rowTitleActions` on every `CategoryRow` (real and placeholder form) on Home, Movies and Series, both layouts; `HideWatchedFocus` restores focus when the row swaps form. Hub rows and Continue Watching have none by design.
+- **Remove.** `LocalCardRemoveContext`: Continue Watching row (both layouts) and its grid = `ContinueWatching`; Watchlist = `Library`; every other `LumeraCard` (rows, search, grids, queue) and `PosterCard`/`RecommendationCard`/Cast filmography (all via `LazyMediaCardActionMenu`) = `HideTitle`; Queue cards = the queue's own Remove (suggestions and manual items). Hold-OK opens the menu on `PosterCard`, `RecommendationCard` and the filmography card through `Modifier.longPressClick`, the same mechanism as `LumeraCard`. Hidden/disliked ids are filtered from: Home/Movies/Series rows (`withoutDisliked`), search, More like this, Studio rails, Details "More like this" and collection rows, Cast filmography, and "view more" grids (they observe `dislikedIds`; the Continue Watching grid is rebuilt from history and dismissals).
+- **Player info.** Every title playback starts from a Details entry (resume, queue autoplay, episode switch keep its origin), so `PlaybackOrigin.info` is built there and refreshed (`refreshPlaybackInfo`) when TMDB enrichment arrives mid-playback. Debrid library files get a title-only panel. Trailers have no Info button. Toggle: the player's last button and Settings > Playback ("Player Info Panel"), one global `PlayerInfoPreference` (not per profile, not forked).
+- **Fork.** Per-profile stores are listed once in `ProfileScopedPrefs.scopes` (copy by `ForkCategory`, clear on `deleteProfileState` and on a failed fork): row sorts, genres, cinematic audio, watchlist UI, source/track/episode-browse picks, taste, personal rows, auto-played, hidden titles and Continue Watching dismissals (TASTE), and, never copied but always cleared, the Trakt watchlist-pending store and the `trakt_history_outbox`. Credential stores and the queue are copied by `ProfileForkCopier`. `illumera_player_info` is global and excluded.
+
+## Trakt/Stremio integration matrix
+
+Where the app claims a Trakt (or Stremio account) integration it must be complete: every surface that changes the
+state writes it to the services, with a retry queue, only when connected, and the UI reads the remote-backed state.
+"Queue" = durable retry (`TraktHistoryOutbox`, `TraktWatchlistPendingStore`, `TraktPendingChangeStore`).
+Stremio writes go through `StremioLibrarySyncManager` (two-way datastore sync); local actions now call
+`requestSync()` (4 s debounce, forced) instead of waiting for a player stop or a manual refresh.
+
+| Surface | Action | Trakt | Stremio account | Status |
+|---|---|---|---|---|
+| Card menu | Add/remove watchlist | `sync/watchlist` + queue | `requestSync` (bookmark / tombstone) | done (Stremio push added) |
+| Card menu, Details | Mark movie/episode/series watched / unwatched | `sync/history` + outbox; `scrobbled` set only when Trakt confirmed (menu paths used to set it unconditionally) | `requestSync` (added) | done |
+| Details | Mark season watched | no season-level action exists in the app (only per episode and whole series) | n/a | not applicable |
+| Card menu | Trakt Library (collection) toggle | `sync/collection` + `TraktPendingChangeStore` (was fire-and-forget, a failure was lost) | none (no equivalent) | done |
+| Card menu, Details | Love / Like / Don't like | rating 10 / 8 / 2 via `sync/ratings` (default ON, per-profile switch in Settings > Trakt); clearing or changing a verdict updates/removes the rating (`sync/ratings/remove`); failures queue in `TraktRatingOutbox`. Love also adds to the collection (queued) | verdict is local | done |
+| Trakt pull | Ratings | `sync/ratings/movies|shows` gated by `last_activities`; a rating that changed on Trakt sets the verdict (>=9 Love, 7-8 Like, <=3 Dislike, 4-6 none) so card menus show it; pending local ratings win | none | done |
+| Card menu | Don't like (hide write) | `users/hidden/recommendations` add; clearing the verdict removes it (queued) | local only | done (write). The hidden READ (`TraktSignalSyncer.syncHidden`) feeds only the signal store, never `HiddenTitlesStore`, so it cannot undo a queued hide |
+| Card menu | Remove, Hide title (browse rows) | local hide only | none | decision, see below |
+| Card menu | Remove, Library | watchlist, playback, watched marks (existing) and now the collection entry; queued | `requestSync` (history gone, bookmark tombstone) | done |
+| Card menu | Remove, Continue Watching | `DELETE sync/playback/{id}` for scrobbled rows; not retried when it fails | dismissal is local; watched marks stay | partial: playback delete has no retry queue (listed) |
+| Details | Clear progress | playback delete + unwatch pushes (existing) | `requestSync` (added) | done; same playback-delete caveat |
+| Player | Scrobble start/pause/stop; completed play queued if stop rejected or under 80 % | yes | `syncLibrary(force)` on stop (existing) | done; trailers and debrid previews deliberately not scrobbled |
+| Player | Queue autoplay / episode switch | stop(old) before start(new) on one worker (existing) | same | done |
+| Home | Continue Watching rows | `sync/playback` and watched import (existing) | datastore pull | done |
+| Home / app | Foreground | `drainPending` + `checkAndSync` (drain added) | Stremio pull on foreground, throttled to 1/min (added; was manual or after playback only) | done |
+| Background | `TraktSyncWorker` | drain + `checkAndSync` (drain added) | none | done |
+| Queue screen | Suggestions | reads recommendations, watched, watchlist | none | read only |
+| Queue screen | Add/remove queue entries | not a Trakt list; local ordering only | none | by design |
+| Watchlist screen | Library cards | menu paths above | menu paths above | done |
+| Search | Cards | menu paths above | menu paths above | done |
+| Settings > Trakt | Connected state, last sync time, last error, **Sync now**, expired-sign-in notice | yes (added) | Sync now also runs the Stremio library sync | done |
+| Settings > Trakt | Disconnect | clears history outbox, watchlist pending, collection/hidden queue, activity stamps, collection cache, sync status | n/a | done (was tokens only) |
+| Profiles | Delete profile | same clearing as disconnect (a reused numeric id used to inherit the old queues) | `clearSyncState` (existing) | done |
+| Profiles | Fork | tokens copied (existing); queues start empty | account credentials copied (existing) | done |
+| Token expiry | Refresh rejected (revoked/expired) | `TraktAuthManager.reauthRequired` drives a "Sign-in expired" subtitle and message | n/a | done |
+| wutch.tv | Watchlist / watched | existing `WutchManager` hooks; only for Trakt-identifiable titles | none | unchanged |
+
+Decisions left open (conservative option implemented):
+- **Hide title (browse-row Remove)** stays local. Trakt's hidden list has no undo in the app, and the Trakt recommendations
+  section is the only safe target; Dislike (reversible) is the only hide that reaches Trakt.
+- **Library Remove removes the Trakt collection entry** because the confirmation says "deleted here and on Trakt" and it already unwatches Trakt history.
+- Mark unwatched does not delete a Trakt playback (progress) entry; Trakt drops it when history is removed.
+
+Unverified (written from memory of the Trakt API, not run against it): `POST users/hidden/recommendations` and
+`.../remove` take the same `movies`/`shows` body as `sync/*` and require OAuth.

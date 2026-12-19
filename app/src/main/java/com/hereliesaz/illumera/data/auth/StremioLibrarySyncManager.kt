@@ -12,10 +12,12 @@ import com.hereliesaz.illumera.data.profile.ProfileConfigurationManager
 import com.hereliesaz.illumera.data.remote.StremioAuthService
 import com.hereliesaz.illumera.data.remote.StremioLibraryItem
 import com.hereliesaz.illumera.data.remote.StremioLibraryItemState
+import com.hereliesaz.illumera.data.trakt.normalizePlaybackId
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -40,11 +42,14 @@ class StremioLibrarySyncManager @Inject constructor(
     private val stremioAuthManager: StremioAuthManager,
     private val stremioAuthService: StremioAuthService,
     private val dao: AddonDao,
-    private val profileConfigurationManager: ProfileConfigurationManager
+    private val profileConfigurationManager: ProfileConfigurationManager,
+    // Per-title Stremio signals (rewatches, completion, removals) for recommendations.
+    private val signalStore: com.hereliesaz.illumera.data.recommend.TraktSignalStore
 ) {
     companion object {
         private const val TAG = "StremioLibrarySync"
         private const val MIN_SYNC_INTERVAL_MS = 60_000L
+        private const val PUSH_DEBOUNCE_MS = 4_000L
         private const val PREFS_FILE = "stremio_library_sync"
         private const val KEY_LOCAL_SNAPSHOT_PREFIX = "local_snapshot_"
     }
@@ -59,6 +64,28 @@ class StremioLibrarySyncManager @Inject constructor(
 
     private fun profileSyncMutex(profileId: Int): Mutex =
         synchronized(profileSyncMutexes) { profileSyncMutexes.getOrPut(profileId) { Mutex() } }
+
+    private val pushScope = kotlinx.coroutines.CoroutineScope(
+        kotlinx.coroutines.SupervisorJob() + Dispatchers.IO
+    )
+    private var pendingPush: kotlinx.coroutines.Job? = null
+
+    /**
+     * Pushes a local library change (mark watched/unwatched, watchlist add/remove, Remove, Clear
+     * progress) to the Stremio account shortly after it happened. Bursts (marking a season, a
+     * run of toggles) collapse into one forced sync; a no-op without a Stremio account. Without
+     * this the account only learned of local changes at the next player stop or manual refresh.
+     */
+    fun requestSync(delayMs: Long = PUSH_DEBOUNCE_MS) {
+        if (stremioAuthManager.getStoredAuthKey() == null) return
+        synchronized(this) {
+            pendingPush?.cancel()
+            pendingPush = pushScope.launch {
+                kotlinx.coroutines.delay(delayMs)
+                syncLibrary(force = true)
+            }
+        }
+    }
 
     suspend fun syncLibrary(force: Boolean = false): Result<Unit> = withContext(Dispatchers.IO) {
         val profileId = profileConfigurationManager.getLastActiveProfileId()
@@ -136,6 +163,10 @@ class StremioLibrarySyncManager @Inject constructor(
                 val remoteMtime = remoteMtimes[id] ?: return@forEach
                 if (isAfter(remoteMtime, previous.mtime)) {
                     idsToPull += id
+                } else if (stillHasHistory(id)) {
+                    // Never tell the account a title is removed while it still has watch
+                    // history here; only genuine bookmark removals are pushed as removed.
+                    return@forEach
                 } else {
                     locallyDeletedIds += id
                     toPush += previous.copy(
@@ -164,9 +195,24 @@ class StremioLibrarySyncManager @Inject constructor(
                 idsToPull += id
             }
 
-            if (toPush.isNotEmpty()) {
+            // Read-modify-write: fetch the account's current copy of each item we are about
+            // to overwrite, so watch counts/time only grow and unknown fields survive.
+            val remoteRaw = LinkedHashMap<String, com.google.gson.JsonObject>()
+            val pushIdsOnRemote = toPush.filter { !it.removed && it.id in remoteMtimes }.map { it.id }
+            if (pushIdsOnRemote.isNotEmpty()) {
                 ensureProfileStillActive(profileId)
-                stremioAuthService.datastorePut(authKey, toPush)
+                for (raw in stremioAuthService.datastoreGetRaw(authKey, pushIdsOnRemote)) {
+                    raw.get("_id")?.takeIf { it.isJsonPrimitive }?.asString?.let { remoteRaw[it] = raw }
+                }
+            }
+            val remoteTyped = remoteRaw.mapNotNull { (id, raw) ->
+                runCatching { gson.fromJson(raw, StremioLibraryItem::class.java) }.getOrNull()?.let { id to it }
+            }.toMap()
+            val pushItems = toPush.map { mergeForPush(it, remoteTyped[it.id], profileId) }
+
+            if (pushItems.isNotEmpty()) {
+                ensureProfileStillActive(profileId)
+                stremioAuthService.datastorePut(authKey, pushItems, remoteRaw)
             }
 
             val remoteItems = if (idsToPull.isNotEmpty()) {
@@ -181,6 +227,15 @@ class StremioLibrarySyncManager @Inject constructor(
             inProfileRuntime(profileId, runtimeHeld) {
                 for (item in remoteItems) {
                     applyRemoteItem(profileId, item, previousLocal[item.id])
+                    recordSignal(profileId, item)
+                }
+                // Items pushed over a remote copy still union in what the account knows is
+                // watched (remote may upgrade local, never downgrade).
+                for (item in remoteTyped.values) {
+                    if (remoteItems.none { it.id == item.id }) {
+                        applyRemoteItem(profileId, item, previousLocal[item.id], historyOnly = true)
+                        recordSignal(profileId, item)
+                    }
                 }
 
                 val refreshedLocal = buildLocalLibraryView(profileId)
@@ -188,7 +243,7 @@ class StremioLibrarySyncManager @Inject constructor(
                 saveRemoteMtimes(profileId, authKey, remoteMtimes)
             }
 
-            Log.i(TAG, "Library sync: pushed=${toPush.size}, pulled=${idsToPull.distinct().size}, deleted=${locallyDeletedIds.size}")
+            Log.i(TAG, "Library sync: pushed=${pushItems.size}, pulled=${idsToPull.distinct().size}, deleted=${locallyDeletedIds.size}")
             Result.success(Unit)
         } catch (changed: ProfileChangedException) {
             // Not a coroutine cancellation: the caller's scope is still live, so report it
@@ -203,6 +258,33 @@ class StremioLibrarySyncManager @Inject constructor(
             releaseThrottleAfterFailure(profileId, startedAt)
             com.hereliesaz.illumera.crash.AppErrors.e(TAG, "Library sync failed", e)
             Result.failure(e)
+        }
+    }
+
+    /**
+     * Keeps what the account says about this title (times watched, time spent, how far in,
+     * dropped from the library) for recommendations. Never lets a signal failure break a sync.
+     */
+    private fun recordSignal(profileId: Int, item: StremioLibraryItem) {
+        runCatching {
+            if (item.type != "movie" && item.type != "series") return
+            val state = item.state
+            val completion = when {
+                state.timesWatched > 0 || state.flaggedWatched > 0 -> 1f
+                state.duration > 0 -> (state.timeOffset.toFloat() / state.duration).coerceIn(0f, 1f)
+                else -> 0f
+            }
+            signalStore.recordStremio(
+                profileId = profileId,
+                id = item.id,
+                type = item.type,
+                title = item.name,
+                timesWatched = state.timesWatched,
+                overallTimeWatchedMs = state.overallTimeWatched,
+                completion = completion,
+                lastWatchedMs = state.lastWatched?.let { runCatching { Instant.parse(it).toEpochMilli() }.getOrNull() },
+                removed = item.removed
+            )
         }
     }
 
@@ -235,18 +317,38 @@ class StremioLibrarySyncManager @Inject constructor(
      */
     private suspend fun buildLocalLibraryView(profileId: Int): Map<String, StremioLibraryItem> {
         val mostRecentHistory = LinkedHashMap<String, WatchHistoryEntity>()
+        // Every watched episode per series (not just the latest), for the watched bitfield.
+        val watchedEpisodes = HashMap<String, MutableSet<String>>()
         for (item in dao.getAllWatchHistoryOnce()) {
             if (!item.hasPlaybackEvidence()) continue
             val libraryId = if (item.type == "series") {
                 item.seriesId ?: parseSeriesId(item.id) ?: continue
             } else item.id
+            if (item.type == "series" && item.watched) {
+                watchedEpisodes.getOrPut(libraryId) { linkedSetOf() }.add(normalizePlaybackId(item.id))
+            }
             val previous = mostRecentHistory[libraryId]
             if (previous == null || item.lastWatched > previous.lastWatched) {
                 mostRecentHistory[libraryId] = item
             }
         }
         val library = LinkedHashMap<String, StremioLibraryItem>()
-        for ((id, history) in mostRecentHistory) library[id] = history.toLibraryItem(id)
+        for ((id, history) in mostRecentHistory) {
+            val base = history.toLibraryItem(id)
+            val watched = watchedEpisodes[id].orEmpty()
+            val field = if (STREMIO_WATCHED_BITFIELD_UNVERIFIED_ENABLED && watched.isNotEmpty()) {
+                StremioWatchedBitField.encode(episodeOrdering(id, watched.toList()), watched)
+            } else null
+            // Any watched episode (not only the latest) counts the series as watched.
+            val anyWatched = history.watched || watched.isNotEmpty()
+            library[id] = base.copy(
+                state = base.state.copy(
+                    timesWatched = if (anyWatched) 1 else 0,
+                    flaggedWatched = if (anyWatched) 1 else 0,
+                    watched = field
+                )
+            )
+        }
         for (bookmark in dao.getWatchlistOnce(profileId)) {
             if (bookmark.type !in setOf("movie", "series")) continue
             val bookmarkedAt = Instant.ofEpochMilli(bookmark.addedAt).toString()
@@ -282,7 +384,8 @@ class StremioLibrarySyncManager @Inject constructor(
 
     private suspend fun applyRemoteItem(
         profileId: Int, item: StremioLibraryItem,
-        previousLocal: StremioLibraryItem? = null
+        previousLocal: StremioLibraryItem? = null,
+        historyOnly: Boolean = false
     ) {
         val mtimeMs = runCatching { Instant.parse(item.mtime).toEpochMilli() }.getOrNull() ?: return
 
@@ -290,7 +393,11 @@ class StremioLibrarySyncManager @Inject constructor(
         val ownedCreatedAtKey = "remote_bookmark_created_${profileId}_${item.id}"
         val ownedModifiedAtKey = "remote_bookmark_modified_${profileId}_${item.id}"
         val watchCountKey = "watch_count_${profileId}_${item.id}"
-        if (item.removed) {
+        // `removed` and `temp` both mean "not in the user's Stremio library". That only ever
+        // concerns the app-owned watchlist bookmark: watch history is permanent and is never
+        // deleted because the account dropped or never kept the library entry.
+        val inLibrary = !item.removed && !item.temp
+        if (!historyOnly && !inLibrary) {
             val importedAt = prefs.getLong(ownedCreatedAtKey, Long.MIN_VALUE)
             val current = dao.getWatchlistItem(profileId, item.id)
             // Legacy syncs wrote the ownership flag but not the importedAt key.
@@ -309,54 +416,65 @@ class StremioLibrarySyncManager @Inject constructor(
             }
             prefs.edit().remove(ownedBookmarkKey).remove(ownedCreatedAtKey)
                 .remove(ownedModifiedAtKey).remove(watchCountKey).apply()
-            if (item.type == "series") {
-                dao.getHistoryItemsForSeries(item.id, "${item.id}:%")
-                    .forEach { dao.deleteHistoryItem(it.id) }
-            } else {
-                dao.deleteHistoryItem(item.id)
-            }
-            return
         }
 
         // A library bookmark is still part of Stremio Library even when its title
         // has never been played (and a series therefore has no videoId).
-        prefs.edit().putInt(watchCountKey, item.state.timesWatched).apply()
-        if (item.type == "movie" || item.type == "series") {
-            val currentBookmark = dao.getWatchlistItem(profileId, item.id)
-            if (currentBookmark == null) {
-                val createdAt = item.ctime?.let {
-                    runCatching { Instant.parse(it).toEpochMilli() }.getOrNull()
-                } ?: mtimeMs
-                dao.addToWatchlist(
-                    WatchlistEntity(
-                        profileId = profileId,
-                        id = item.id,
-                        type = item.type,
-                        title = item.name,
-                        poster = item.poster,
-                        addedAt = createdAt
+        if (!historyOnly && inLibrary) {
+            prefs.edit().putInt(watchCountKey, maxOf(item.state.timesWatched, prefs.getInt(watchCountKey, 0))).apply()
+            if (item.type == "movie" || item.type == "series") {
+                val currentBookmark = dao.getWatchlistItem(profileId, item.id)
+                if (currentBookmark == null) {
+                    val createdAt = item.ctime?.let {
+                        runCatching { Instant.parse(it).toEpochMilli() }.getOrNull()
+                    } ?: mtimeMs
+                    dao.addToWatchlist(
+                        WatchlistEntity(
+                            profileId = profileId,
+                            id = item.id,
+                            type = item.type,
+                            title = item.name,
+                            poster = item.poster,
+                            addedAt = createdAt
+                        )
                     )
-                )
-                prefs.edit().putBoolean(ownedBookmarkKey, true)
-                    .putLong(ownedCreatedAtKey, createdAt)
-                    .putLong(ownedModifiedAtKey, mtimeMs).apply()
-            } else if (prefs.getBoolean(ownedBookmarkKey, false) &&
-                (prefs.getLong(ownedCreatedAtKey, Long.MIN_VALUE) == Long.MIN_VALUE ||
-                    prefs.getLong(ownedCreatedAtKey, Long.MIN_VALUE) == currentBookmark.addedAt)
-            ) {
-                // Migrate pre-timestamp remote-owned rows when confirmed by a live
-                // incoming library item; preserve the remote edit clock separately.
-                prefs.edit().putLong(ownedCreatedAtKey, currentBookmark.addedAt)
-                    .putLong(ownedModifiedAtKey, mtimeMs).apply()
+                    prefs.edit().putBoolean(ownedBookmarkKey, true)
+                        .putLong(ownedCreatedAtKey, createdAt)
+                        .putLong(ownedModifiedAtKey, mtimeMs).apply()
+                } else if (prefs.getBoolean(ownedBookmarkKey, false) &&
+                    (prefs.getLong(ownedCreatedAtKey, Long.MIN_VALUE) == Long.MIN_VALUE ||
+                        prefs.getLong(ownedCreatedAtKey, Long.MIN_VALUE) == currentBookmark.addedAt)
+                ) {
+                    // Migrate pre-timestamp remote-owned rows when confirmed by a live
+                    // incoming library item; preserve the remote edit clock separately.
+                    prefs.edit().putLong(ownedCreatedAtKey, currentBookmark.addedAt)
+                        .putLong(ownedModifiedAtKey, mtimeMs).apply()
+                }
             }
         }
         // Bookmarks must not become Continue Watching or preference seeds. In
         // particular, a newer bookmark mtime is not permission to overwrite a
         // real local play with zero-progress remote state.
         if (!stremioStateHasPlaybackEvidence(item.state)) return
+        val remoteWatched = item.state.timesWatched > 0 || item.state.flaggedWatched > 0
+
+        // Per-episode watched marks from the account's bitfield (unverified format, gated).
+        if (STREMIO_WATCHED_BITFIELD_UNVERIFIED_ENABLED && item.type == "series") {
+            importRemoteWatchedEpisodes(item)
+        }
+
         val localId = if (item.type == "series") item.state.videoId ?: return else item.id
         val existing = dao.getHistoryItem(localId)
-        if (existing != null && existing.lastWatched >= mtimeMs) return
+        // A local "Mark unwatched" newer than the remote copy stays unwatched.
+        val deletedAt = dao.getHistoryTombstones(profileId).firstOrNull { it.itemId == localId }?.deletedAt
+        if (existing == null && deletedAt != null && deletedAt >= mtimeMs) return
+
+        // Per-field merge. Watched is a union (remote may upgrade, never downgrade); the newer
+        // side owns position/duration; lastWatched only moves forward.
+        if (existing != null && existing.lastWatched >= mtimeMs) {
+            if (remoteWatched && !existing.watched) dao.upsertHistory(existing.copy(watched = true))
+            return
+        }
 
         // Store duration as-is (including 0). Divide-by-zero protection belongs in the
         // display/progress layer, not here — removing the 1L floor avoids corrupting items
@@ -372,12 +490,75 @@ class StremioLibrarySyncManager @Inject constructor(
                 seriesId = if (item.type == "series") item.id else existing?.seriesId,
                 position = item.state.timeOffset.coerceAtLeast(0L),
                 duration = duration,
-                lastWatched = mtimeMs,
+                lastWatched = maxOf(mtimeMs, existing?.lastWatched ?: 0L),
                 type = item.type,
-                watched = item.state.timesWatched > 0 || item.state.flaggedWatched > 0,
+                watched = remoteWatched || existing?.watched == true,
                 scrobbled = existing?.scrobbled ?: false
             )
         )
+    }
+
+    /** True when any watch-history row, local to this runtime, still exists for [libraryId]. */
+    private suspend fun stillHasHistory(libraryId: String): Boolean =
+        dao.getHistoryItem(libraryId) != null ||
+            dao.getSeriesEpisodeHistory("$libraryId:%").isNotEmpty()
+
+    /** Union of the account's watched episodes into local rows; never clears a local mark. */
+    private suspend fun importRemoteWatchedEpisodes(item: StremioLibraryItem) {
+        val encoded = item.state.watched?.takeIf { it.isNotBlank() } ?: return
+        val anchor = encoded.substringBeforeLast(':').substringBeforeLast(':')
+        val local = dao.getSeriesEpisodeHistory("${item.id}:%")
+        val ordering = episodeOrdering(item.id, local.map { it.id } + anchor)
+        val watched = StremioWatchedBitField.decode(encoded, ordering) ?: return
+        val byId = local.associateBy { it.id }
+        val now = System.currentTimeMillis()
+        val writes = watched.mapNotNull { id ->
+            val row = byId[id]
+            when {
+                row?.watched == true -> null
+                row != null -> row.copy(watched = true)
+                else -> WatchHistoryEntity(
+                    id = id, title = "${item.name} ${id.removePrefix(item.id + ":")}", poster = item.poster,
+                    seriesId = item.id, position = 0L, duration = 0L, lastWatched = now,
+                    type = "series", watched = true
+                )
+            }
+        }
+        if (writes.isNotEmpty()) dao.upsertHistoryItems(writes)
+    }
+
+    /**
+     * Ordered video ids of [seriesId] as far as local data knows them: every (season, episode)
+     * seen, sorted. Only an approximation of the addon's real video list (UNVERIFIED path).
+     */
+    private fun episodeOrdering(seriesId: String, ids: List<String>): List<String> =
+        ids.mapNotNull { id ->
+            val rest = id.removePrefix("$seriesId:").split(":")
+            val season = rest.getOrNull(0)?.toIntOrNull()
+            val episode = rest.getOrNull(1)?.toIntOrNull()
+            if (id.startsWith("$seriesId:") && season != null && episode != null) Triple(season, episode, "$seriesId:$season:$episode") else null
+        }.distinctBy { it.third }.sortedWith(compareBy({ it.first }, { it.second })).map { it.third }
+
+    /**
+     * Folds the account's current copy of an item into what we are about to push so nothing
+     * the account already knows shrinks: watch counts and watched time only grow, the
+     * watched bitfield is preserved, and a creation time is kept.
+     */
+    private fun mergeForPush(local: StremioLibraryItem, remote: StremioLibraryItem?, profileId: Int): StremioLibraryItem {
+        if (local.removed) return local
+        val countKey = "watch_count_${profileId}_${local.id}"
+        val knownCount = prefs.getInt(countKey, 0)
+        val l = local.state
+        val r = remote?.state
+        val state = l.copy(
+            timesWatched = maxOf(l.timesWatched, r?.timesWatched ?: 0, knownCount),
+            flaggedWatched = maxOf(l.flaggedWatched, r?.flaggedWatched ?: 0),
+            timeWatched = maxOf(l.timeWatched, r?.timeWatched ?: 0L),
+            overallTimeWatched = maxOf(l.overallTimeWatched, r?.overallTimeWatched ?: 0L),
+            lastWatched = listOfNotNull(l.lastWatched, r?.lastWatched).maxOrNull(),
+            watched = l.watched ?: r?.watched
+        )
+        return local.copy(ctime = local.ctime ?: remote?.ctime, state = state)
     }
 
     private fun WatchHistoryEntity.toLibraryItem(libraryId: String): StremioLibraryItem {
@@ -406,6 +587,7 @@ class StremioLibrarySyncManager @Inject constructor(
      */
     suspend fun clearSyncState(profileId: Int) = syncMutex.withLock {
         lastSyncAtMsByProfile.remove(profileId)
+        runCatching { signalStore.clearStremio(profileId) }
         withContext(Dispatchers.IO) {
             val prefix = "$KEY_LOCAL_SNAPSHOT_PREFIX${profileId}_"
             val legacyKey = "$KEY_LOCAL_SNAPSHOT_PREFIX$profileId"

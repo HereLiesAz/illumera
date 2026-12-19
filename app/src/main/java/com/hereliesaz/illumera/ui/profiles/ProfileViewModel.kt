@@ -10,11 +10,14 @@ import com.hereliesaz.illumera.data.debrid.DebridManager
 import com.hereliesaz.illumera.data.torrentclaw.TorrentClawIntegration
 import com.hereliesaz.illumera.data.local.AddonDao
 import com.hereliesaz.illumera.data.model.ProfileEntity
+import com.hereliesaz.illumera.data.profile.ForkCategory
 import com.hereliesaz.illumera.data.profile.ProfileConfigurationManager
+import com.hereliesaz.illumera.data.profile.ProfileForkCopier
 import com.hereliesaz.illumera.data.queue.QueueManager
 import com.hereliesaz.illumera.data.profile.ProfileMutationCoordinator
 import com.hereliesaz.illumera.data.remote.StremioAuthError
 import com.hereliesaz.illumera.data.trakt.TraktAuthManager
+import com.hereliesaz.illumera.data.wutch.WutchManager
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -44,8 +47,11 @@ class ProfileViewModel @Inject constructor(
     private val stremioLibrarySyncManager: StremioLibrarySyncManager,
     private val debridManager: DebridManager,
     private val traktAuthManager: TraktAuthManager,
+    private val traktIntegration: com.hereliesaz.illumera.data.trakt.TraktIntegration,
     private val queueManager: QueueManager,
-    private val torrentClaw: TorrentClawIntegration
+    private val torrentClaw: TorrentClawIntegration,
+    private val wutchManager: WutchManager,
+    private val profileForkCopier: ProfileForkCopier
 ) : ViewModel() {
 
     private val _profiles = MutableStateFlow<List<ProfileEntity>>(emptyList())
@@ -376,6 +382,35 @@ class ProfileViewModel @Inject constructor(
         }
     }
 
+    /**
+     * Duplicates [sourceProfileId] into a new profile carrying exactly [categories]. The fork
+     * is fully set up and is not signed in or selected: the picker just shows it. [onResult]
+     * gets the new id, or the failure (nothing is left behind on failure).
+     */
+    fun forkProfile(
+        sourceProfileId: Int,
+        newName: String,
+        categories: Set<ForkCategory>,
+        onResult: (Result<Int>) -> Unit
+    ) {
+        if (_isInitializingProfile.value) return
+        viewModelScope.launch(Dispatchers.IO + NonCancellable) {
+            _isInitializingProfile.value = true
+            val result = try {
+                profileConfigurationManager.forkProfile(sourceProfileId, newName, categories, profileForkCopier)
+            } catch (e: Exception) {
+                AppErrors.e("ProfileViewModel", "Profile fork failed", e)
+                Result.failure(e)
+            } finally {
+                _isInitializingProfile.value = false
+            }
+            onResult(result)
+        }
+    }
+
+    /** Whether the Fork dialog should warn that [profileId] has no Stremio account to carry over. */
+    fun hasStremioAccount(profileId: Int): Boolean = stremioAuthManager.hasCredentialsForProfile(profileId)
+
     fun deleteProfile(id: Int) {
         val avatarRef = _profiles.value.find { it.id == id }?.avatarRef
         viewModelScope.launch(Dispatchers.IO + NonCancellable) {
@@ -387,7 +422,10 @@ class ProfileViewModel @Inject constructor(
                 stremioLibrarySyncManager.clearSyncState(id)
                 debridManager.clearForProfile(id)
                 torrentClaw.clearForProfile(id)
+                wutchManager.clearForProfile(id)
                 traktAuthManager.clearTokensForProfile(id)
+                // Queued pushes would otherwise be replayed by a new profile that reuses this id.
+                traktIntegration.clearDerivedState(id)
                 queueManager.clearForProfile(id)
             }
             deleteCustomAvatarFile(avatarRef)

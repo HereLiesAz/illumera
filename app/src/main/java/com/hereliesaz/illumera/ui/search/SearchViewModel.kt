@@ -24,8 +24,12 @@ class SearchViewModel @Inject constructor(
     private val repository: AddonRepository,
     private val dao: AddonDao,
     private val profileConfigurationManager: ProfileConfigurationManager,
-    private val torrentClaw: TorrentClawIntegration
+    private val torrentClaw: TorrentClawIntegration,
+    hiddenTitlesStore: com.hereliesaz.illumera.data.taste.HiddenTitlesStore
 ) : ViewModel() {
+
+    /** Titles the viewer removed with the card menu; the screen leaves them out of results. */
+    val hiddenIds: StateFlow<Set<String>> = hiddenTitlesStore.ids
 
     companion object {
         // Below this length a query is still likely a fragment of what the user meant to

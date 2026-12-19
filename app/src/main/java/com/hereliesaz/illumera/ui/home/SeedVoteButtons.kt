@@ -59,12 +59,17 @@ fun seedVoteActions(rowId: String): (@Composable () -> Unit)? {
 }
 
 @Composable
-internal fun VoteButton(icon: ImageVector, description: String, onClick: () -> Unit) {
+internal fun VoteButton(
+    icon: ImageVector,
+    description: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
     val interaction = remember { MutableInteractionSource() }
     val focused by interaction.collectIsFocusedAsState()
     Box(
         contentAlignment = Alignment.Center,
-        modifier = Modifier
+        modifier = modifier
             .size(28.dp)
             .clip(CircleShape)
             .background(if (focused) Color.White else Color.Transparent)

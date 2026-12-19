@@ -11,6 +11,8 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
+import com.hereliesaz.illumera.ui.components.toActionTarget
 import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.horizontalScroll
@@ -67,6 +69,8 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import com.hereliesaz.illumera.ui.components.shimmer
+import com.hereliesaz.illumera.ui.util.longPressClick
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.focus.FocusDirection
@@ -399,6 +403,8 @@ fun DetailsScreen(
             CompositionLocalProvider(LocalBringIntoViewSpec provides verticalPivot) {
             // "Don't like" keeps a title out of this page's TMDB rows.
             val dislikeTastes by tasteActions.tastes.collectAsStateWithLifecycle()
+            // Titles removed with the card menu's Remove stay out of these rows too.
+            val hiddenTitleIds by tasteActions.hiddenIds.collectAsStateWithLifecycle()
             LazyColumn(
                 state = listState,
                 modifier = Modifier.fillMaxSize(),
@@ -933,8 +939,11 @@ fun DetailsScreen(
                 val companies = enrichment.productionCompanies.orEmpty()
                 val networks = enrichment.networks.orEmpty()
                 val tmdbRecommendations = state.tmdbRecommendations
-                    .filterNot { dislikeTastes.dislikes("tmdb:${it.tmdbId}") }
+                    .filterNot {
+                        "tmdb:${it.tmdbId}".let { id -> dislikeTastes.dislikes(id) || id in hiddenTitleIds }
+                    }
                 val tmdbCollection = state.tmdbCollection
+                    .filterNot { "tmdb:${it.tmdbId}" in hiddenTitleIds }
 
                 val leadingCrew = directorMembers + writerMembers
                 // Modifier applied to the first TMDB section so Up always returns to the Play button
@@ -1498,10 +1507,9 @@ private fun CastCard(member: TmdbCastInfo, accentColor: Color, textColor: Color,
                     )
             ) {
                 if (member.photo != null) {
-                    AsyncImage(
+                    com.hereliesaz.illumera.ui.components.ArtImage(
                         model = member.photo,
                         contentDescription = member.name,
-                        contentScale = ContentScale.Crop,
                         modifier = Modifier.fillMaxSize().clip(CircleShape)
                     )
                 }
@@ -1673,12 +1681,14 @@ private fun RecommendationRow(
 }
 
 @Composable
+@OptIn(ExperimentalFoundationApi::class)
 private fun RecommendationCard(item: TmdbMetaPreview, accentColor: Color, modifier: Modifier = Modifier, onClick: () -> Unit = {}) {
     val roundCorners = LocalRoundCorners.current
     val interactionSource = remember { MutableInteractionSource() }
     val isFocused by interactionSource.collectIsFocusedAsState()
     val cardShape = if (roundCorners) RoundedCornerShape(if (isFocused) 16.dp else 12.dp) else RectangleShape
     val scale by animateFloatAsState(if (isFocused) 1.05f else 1f, label = "recScale")
+    var menuExpanded by remember { mutableStateOf(false) }
 
     Box(
         modifier = modifier
@@ -1692,14 +1702,26 @@ private fun RecommendationCard(item: TmdbMetaPreview, accentColor: Color, modifi
                 color = if (isFocused) accentColor else Color.Transparent,
                 shape = cardShape
             )
-            .clickable(interactionSource = interactionSource, indication = null) { onClick() }
+            // Same hold-OK mechanism as LumeraCard: combinedClickable misses a held D-pad centre key.
+            .longPressClick(onClick = onClick, onLongClick = { menuExpanded = true })
             .focusable(interactionSource = interactionSource)
     ) {
+        // Composed only once the menu is first opened.
+        com.hereliesaz.illumera.ui.components.LazyMediaCardActionMenu(
+            target = remember(item) { item.toActionTarget() },
+            expanded = menuExpanded,
+            onDismissRequest = { menuExpanded = false }
+        )
         if (item.poster != null) {
+            // Shimmer on the shared clock until the art arrives (or fails); the image paints over it.
+            var artSettled by remember(item.poster) { mutableStateOf(false) }
+            if (!artSettled) Box(Modifier.fillMaxSize().clip(cardShape).shimmer())
             AsyncImage(
                 model = item.poster,
                 contentDescription = item.name,
                 contentScale = ContentScale.Crop,
+                onSuccess = { artSettled = true },
+                onError = { artSettled = true },
                 modifier = Modifier.fillMaxSize().clip(cardShape)
             )
         }
