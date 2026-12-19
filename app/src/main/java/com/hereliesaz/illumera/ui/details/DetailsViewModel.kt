@@ -73,7 +73,9 @@ class DetailsViewModel @Inject constructor(
     private val wutchManager: WutchManager,
     private val savedStateHandle: SavedStateHandle,
     // Addon `library` event resource (Stremio protocol) for watched/unwatched marks.
-    private val addonEvents: AddonEventDispatcher
+    private val addonEvents: AddonEventDispatcher,
+    // Pushes local library changes to the Stremio account (null in tests).
+    private val stremioLibrarySyncManager: com.hereliesaz.illumera.data.auth.StremioLibrarySyncManager? = null
 ) : ViewModel() {
 
     /**
@@ -721,6 +723,7 @@ class DetailsViewModel @Inject constructor(
                 // marking watched shouldn't destroy it (e.g. an accidental toggle
                 // shouldn't force a full re-download of progress from Trakt).
                 val existing = dao.getHistoryItem(itemId)
+                val watchedAt = System.currentTimeMillis()
                 dao.upsertHistory(
                     WatchHistoryEntity(
                         id = itemId,
@@ -728,15 +731,17 @@ class DetailsViewModel @Inject constructor(
                         poster = meta.poster,
                         position = existing?.position ?: 0L,
                         duration = existing?.duration ?: 0L,
-                        lastWatched = System.currentTimeMillis(),
+                        lastWatched = watchedAt,
                         type = "movie",
                         watched = true,
-                        scrobbled = true
+                        scrobbled = existing?.scrobbled ?: false
                     )
                 )
-                traktSyncManager.pushMovieWatched(itemId)
+                // `scrobbled` only on a confirmed push; a failed push stays queued in the outbox.
+                if (traktSyncManager.pushMovieWatched(itemId, watchedAt)) dao.markHistoryScrobbled(itemId)
                 wutchManager.onMarkedWatched(itemId)
             }
+            stremioLibrarySyncManager?.requestSync()
             _state.update { it.copy(
                 isMovieWatched = !isCurrentlyWatched,
                 resumePlaybackId = null
@@ -771,6 +776,7 @@ class DetailsViewModel @Inject constructor(
                 // real resume position/duration already on record.
                 val playbackId = "$streamId:${episode.season}:${episode.episode}"
                 val existing = dao.getHistoryItem(playbackId)
+                val watchedAt = System.currentTimeMillis()
                 dao.upsertHistory(
                     WatchHistoryEntity(
                         id = playbackId,
@@ -779,16 +785,19 @@ class DetailsViewModel @Inject constructor(
                         poster = meta.poster,
                         position = existing?.position ?: 0L,
                         duration = existing?.duration ?: 0L,
-                        lastWatched = System.currentTimeMillis(),
+                        lastWatched = watchedAt,
                         type = "series",
                         watched = true,
-                        scrobbled = true
+                        scrobbled = existing?.scrobbled ?: false
                     )
                 )
-                traktSyncManager.pushEpisodeWatched(streamId, episode.season, episode.episode)
+                if (traktSyncManager.pushEpisodeWatched(streamId, episode.season, episode.episode, watchedAt)) {
+                    dao.markHistoryScrobbled(playbackId)
+                }
                 wutchManager.onMarkedWatched(streamId, episode.season, episode.episode)
             }
 
+            stremioLibrarySyncManager?.requestSync()
             // Refresh the progress map and next-up entry
             val updatedMap = buildEpisodeProgressMap(streamId)
             _state.update { it.copy(episodeProgressMap = updatedMap) }
@@ -1336,6 +1345,7 @@ class DetailsViewModel @Inject constructor(
                 com.hereliesaz.illumera.crash.AppErrors.w("DetailsViewModel", "Saving runtime state failed", e)
             }
 
+            stremioLibrarySyncManager?.requestSync()
             // Refresh episode progress map
             val updatedMap = if (meta.type == "series") buildEpisodeProgressMap(streamId) else emptyMap()
 
@@ -1368,6 +1378,7 @@ class DetailsViewModel @Inject constructor(
                 traktSyncManager.addToWatchlist(entity)
                 wutchManager.onWatchlistChanged(itemId, added = true)
             }
+            stremioLibrarySyncManager?.requestSync()
         }
     }
 

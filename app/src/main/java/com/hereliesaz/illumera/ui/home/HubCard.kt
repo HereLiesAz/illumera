@@ -15,6 +15,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import com.hereliesaz.illumera.ui.components.shimmer
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -135,10 +136,14 @@ fun HubCard(
                             .build()
                     }
                     
+                    var artSettled by remember(imageRequest) { mutableStateOf(false) }
+                    if (!artSettled) Box(Modifier.fillMaxSize().clip(cardShape).shimmer())
                     AsyncImage(
                         model = imageRequest,
                         contentDescription = hubItem.title,
                         contentScale = ContentScale.Crop,
+                        onSuccess = { artSettled = true },
+                        onError = { artSettled = true },
                         modifier = Modifier
                             .fillMaxSize()
                             .clip(cardShape)

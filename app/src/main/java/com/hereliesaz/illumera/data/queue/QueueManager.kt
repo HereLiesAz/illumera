@@ -9,6 +9,7 @@ import com.hereliesaz.illumera.data.model.stremio.MetaItem
 import com.hereliesaz.illumera.data.profile.ProfileConfigurationManager
 import com.hereliesaz.illumera.data.remote.TraktSyncApiService
 import com.hereliesaz.illumera.data.repository.AddonRepository
+import com.hereliesaz.illumera.data.trakt.TraktRateLimiter
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineStart
@@ -91,9 +92,14 @@ class QueueManager @Inject constructor(
     @ApplicationContext context: Context,
     private val addonDao: AddonDao,
     private val traktApi: TraktSyncApiService,
+    private val traktAuthManager: com.hereliesaz.illumera.data.trakt.TraktAuthManager,
+    private val traktPublic: com.hereliesaz.illumera.data.trakt.TraktPublicRepository,
     private val repository: AddonRepository,
     private val profileConfigurationManager: ProfileConfigurationManager,
-    private val tasteStore: com.hereliesaz.illumera.data.taste.TasteStore
+    private val tasteStore: com.hereliesaz.illumera.data.taste.TasteStore,
+    // Cached Trakt watched snapshot + ratings/hidden/rewatch signals (replaces per-refresh fetches).
+    private val signalStore: com.hereliesaz.illumera.data.recommend.TraktSignalStore,
+    private val tasteProfiles: com.hereliesaz.illumera.data.recommend.TasteProfileProvider
 ) {
     private data class QueueScope(
         val profileId: Int,
@@ -176,6 +182,38 @@ class QueueManager @Inject constructor(
         loadedProfileId = activeProfileId()
         scopeGeneration += 1L
         _state.value = loadedProfileId?.let(::load) ?: QueueState()
+    }
+
+    /**
+     * Copies a profile's whole persisted queue (queue, dismissed items, ratings; every
+     * `profile_<id>_` key) to another profile, replacing whatever the target held.
+     */
+    @Synchronized
+    fun copyForProfile(sourceProfileId: Int, targetProfileId: Int): Boolean {
+        val sourcePrefix = profilePrefix(sourceProfileId)
+        val targetPrefix = profilePrefix(targetProfileId)
+        val all = prefs.all
+        val editor = prefs.edit()
+        all.keys.filter { it.startsWith(targetPrefix) }.forEach(editor::remove)
+        all.forEach { (key, value) ->
+            if (!key.startsWith(sourcePrefix)) return@forEach
+            val newKey = targetPrefix + key.removePrefix(sourcePrefix)
+            when (value) {
+                is String -> editor.putString(newKey, value)
+                is Boolean -> editor.putBoolean(newKey, value)
+                is Int -> editor.putInt(newKey, value)
+                is Long -> editor.putLong(newKey, value)
+                is Float -> editor.putFloat(newKey, value)
+                is Set<*> -> editor.putStringSet(newKey, value.filterIsInstance<String>().toSet())
+            }
+        }
+        val ok = editor.commit()
+        if (loadedProfileId == targetProfileId) {
+            loadedProfileId = null
+            scopeGeneration += 1L
+            _state.value = QueueState()
+        }
+        return ok
     }
 
     /** Remove every persisted queue key owned by a deleted profile. */
@@ -487,31 +525,35 @@ class QueueManager @Inject constructor(
                 .filterNot { it in seriesInProgress }
             excludedIds += current.manualItems.map { normalizeId(it.seriesId ?: it.id) }
 
-            val useTrakt = QueueSuggestionSource.TRAKT in current.preferences.suggestionSources
+            val useRecommendations = QueueSuggestionSource.TRAKT in current.preferences.suggestionSources
+            // Signed in: the account's own recommendations and history. Signed out: the same source
+            // still works from public data (titles related to what was watched, then what is trending).
+            val signedIn = traktAuthManager.getAccessToken() != null
+            val useTrakt = useRecommendations && signedIn
 
             // Keep the unseen filter honest even when the local Trakt sync has not run yet.
             // The authenticated Trakt history is authoritative for items watched elsewhere.
             if (useTrakt && current.preferences.onlyUnseenSuggestions) {
-                val watchedMovies = requestOrNull { traktApi.getWatchedMovies() }
-                if (!isCurrentScope(scope)) return
-                watchedMovies
-                    ?.takeIf { it.isSuccessful }
-                    ?.body().orEmpty()
-                    .forEach { watched ->
-                        watched.movie.ids.imdb?.let { excludedIds += normalizeId(it) }
-                        watched.movie.ids.tmdb?.let { excludedIds += normalizeId("tmdb:$it") }
+                // The watched snapshot is kept by the Trakt sync; only an account that has never
+                // synced (snapshot absent) pays for the full fetch, once, and records it.
+                var snapshot = signalStore.snapshotFor(scope.profileId)
+                if (!snapshot.hasWatchedSnapshot) {
+                    val watchedMovies = requestOrNull { TraktRateLimiter.withRetry { traktApi.getWatchedMovies() } }
+                    if (!isCurrentScope(scope)) return
+                    val watchedShows = requestOrNull { TraktRateLimiter.withRetry { traktApi.getWatchedShows() } }
+                    if (!isCurrentScope(scope)) return
+                    if (watchedMovies?.isSuccessful == true && watchedShows?.isSuccessful == true) {
+                        signalStore.recordWatched(
+                            scope.profileId, watchedMovies.body().orEmpty(), watchedShows.body().orEmpty()
+                        )
+                        snapshot = signalStore.snapshotFor(scope.profileId)
                     }
-
-                val watchedShows = requestOrNull { traktApi.getWatchedShows() }
-                if (!isCurrentScope(scope)) return
-                watchedShows
-                    ?.takeIf { it.isSuccessful }
-                    ?.body().orEmpty()
-                    .forEach { watched ->
-                        watched.show.ids.imdb?.let { excludedIds += normalizeId(it) }
-                        watched.show.ids.tmdb?.let { excludedIds += normalizeId("tmdb:$it") }
-                    }
+                }
+                snapshot.watchedAliases().forEach { excludedIds += normalizeId(it) }
             }
+
+            // Hidden / dropped / rated-low / removed / disliked titles are never suggested.
+            val taste = tasteProfiles.current()
 
             fun isEligible(item: QueueItem): Boolean {
                 val allowedType = when (item.type) {
@@ -520,6 +562,7 @@ class QueueManager @Inject constructor(
                     else -> false
                 }
                 if (!allowedType) return false
+                if (taste.isExcluded(item.seriesId, item.id.substringBefore(':'), item.id)) return false
                 return normalizeId(item.seriesId ?: item.id) !in excludedIds
             }
 
@@ -540,7 +583,7 @@ class QueueManager @Inject constructor(
 
                 if (current.preferences.includeMovies) {
                     val movieRecommendations = requestOrNull {
-                        traktApi.getMovieRecommendations(50)
+                        TraktRateLimiter.withRetry { traktApi.getMovieRecommendations(50) }
                     }
                     if (!isCurrentScope(scope)) return
                     movieRecommendations
@@ -560,7 +603,7 @@ class QueueManager @Inject constructor(
 
                 if (current.preferences.includeEpisodes || current.preferences.includeWholeShows) {
                     val showRecommendations = requestOrNull {
-                        traktApi.getShowRecommendations(50)
+                        TraktRateLimiter.withRetry { traktApi.getShowRecommendations(50) }
                     }
                     if (!isCurrentScope(scope)) return
                     showRecommendations
@@ -582,7 +625,7 @@ class QueueManager @Inject constructor(
                 // Watchlist is a fallback pool — only used when recommendations alone
                 // yield fewer than 10 candidates, to avoid overwhelming personalized results.
                 if (candidates.size - countBeforeRecommendations < 10) {
-                    val watchlist = requestOrNull { traktApi.getWatchlist(limit = 100) }
+                    val watchlist = requestOrNull { TraktRateLimiter.withRetry { traktApi.getWatchlist(limit = 100) } }
                     if (!isCurrentScope(scope)) return
                     watchlist
                         ?.takeIf { it.isSuccessful }
@@ -634,6 +677,39 @@ class QueueManager @Inject constructor(
                 }
             }
 
+            if (useRecommendations && !signedIn) {
+                val wantsMovies = current.preferences.includeMovies
+                val wantsShows = current.preferences.includeEpisodes || current.preferences.includeWholeShows
+                val seeds = history.asSequence()
+                    .filter { it.hasPlaybackEvidence() }
+                    .sortedByDescending { it.lastWatched }
+                    .map { (if (it.type == "series") it.seriesId ?: it.id else it.id).substringBefore(':') to it.type }
+                    .filter { (id, _) -> id.startsWith("tt") }
+                    .distinct().take(PUBLIC_SEED_COUNT).toList()
+                val titles = mutableListOf<com.hereliesaz.illumera.data.trakt.TraktTitle>()
+                seeds.forEach { (id, type) ->
+                    if (!isCurrentScope(scope)) return
+                    titles += traktPublic.related(if (type == "series") "series" else "movie", id)
+                }
+                if (wantsMovies) titles += traktPublic.trending("movie")
+                if (wantsShows) titles += traktPublic.trending("series")
+                if (!isCurrentScope(scope)) return
+                titles.forEach { t ->
+                    val id = t.localId ?: return@forEach
+                    val item = if (t.type == "movie") {
+                        if (!wantsMovies) return@forEach
+                        QueueItem(id = id, type = "movie", title = t.title ?: "Movie", origin = QueueOrigin.SUGGESTED)
+                    } else {
+                        if (!wantsShows) return@forEach
+                        QueueItem(
+                            id = id, type = "series", title = t.title ?: "Series",
+                            wholeShow = current.preferences.includeWholeShows, origin = QueueOrigin.SUGGESTED
+                        )
+                    }
+                    if (isEligible(item) && candidates.none { it.stableKey == item.stableKey }) candidates += item
+                }
+            }
+
             if (QueueSuggestionSource.PLAY_HISTORY in current.preferences.suggestionSources) {
                 history.asSequence()
                     .filter { !it.watched && it.hasPlaybackEvidence() }
@@ -658,6 +734,9 @@ class QueueManager @Inject constructor(
 
             if (!isCurrentScope(scope)) return
             val latestDismissedKeys = dismissedSuggestionKeys(scope.profileId)
+            val lastWatchedById = history
+                .groupBy { normalizeId(it.seriesId ?: it.id) }
+                .mapValues { (_, rows) -> rows.maxOf { it.lastWatched } }
             val pool = candidates
                 .asSequence()
                 .filter(::isEligible)
@@ -670,7 +749,15 @@ class QueueManager @Inject constructor(
                 .groupBy { prefs.getInt(ratingKey(scope.profileId, it.stableKey), 0) }
                 .toSortedMap(compareByDescending { it })
                 .values
-                .flatMap { tier -> if (rotate) tier.shuffled() else tier.sortedBy { it.title } }
+                .flatMap { tier ->
+                    if (rotate) tier.shuffled()
+                    else tier.sortedWith(
+                        // Highest affinity first (ratings, rewatches, recency, Stremio completion);
+                        // titles with no signal keep the old alphabetical order.
+                        compareByDescending<QueueItem> { affinityOf(taste, it, lastWatchedById) }
+                            .thenBy { it.title }
+                    )
+                }
             val shownKeys = current.suggestions.mapTo(mutableSetOf()) { it.stableKey }
             val ordered = if (rotate) {
                 val (fresh, shown) = byRatingTier.partition { it.stableKey !in shownKeys }
@@ -716,6 +803,15 @@ class QueueManager @Inject constructor(
             setRefreshing(scope, false)
         }
     }
+
+    private fun affinityOf(
+        taste: com.hereliesaz.illumera.data.recommend.TasteProfile,
+        item: QueueItem,
+        lastWatchedById: Map<String, Long>
+    ): Double = taste.affinity(
+        listOf(item.seriesId, item.id.substringBefore(':'), item.id),
+        lastWatchedById[normalizeId(item.seriesId ?: item.id)]
+    )
 
     private fun dismissedSuggestionKeys(profileId: Int): Set<String> =
         prefs.getStringSet(
@@ -783,5 +879,6 @@ class QueueManager @Inject constructor(
         private const val KEY_SUGGESTIONS = "suggestions"
         private const val KEY_DISMISSED_SUGGESTIONS = "dismissed_suggestions"
         const val SUGGESTION_COUNT = 10
+        private const val PUBLIC_SEED_COUNT = 4
     }
 }

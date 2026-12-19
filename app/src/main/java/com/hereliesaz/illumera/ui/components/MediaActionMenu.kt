@@ -6,6 +6,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Bookmark
 import androidx.compose.material.icons.filled.BookmarkBorder
 import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.FavoriteBorder
 import androidx.compose.material.icons.filled.LibraryAdd
@@ -19,6 +20,7 @@ import androidx.compose.material.icons.filled.ThumbUp
 import androidx.compose.material.icons.filled.ThumbUpOffAlt
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.material3.Text
@@ -41,6 +43,8 @@ import com.hereliesaz.illumera.data.profile.ProfileConfigurationManager
 import com.hereliesaz.illumera.data.repository.AddonRepository
 import com.hereliesaz.illumera.data.taste.Taste
 import com.hereliesaz.illumera.data.taste.TasteStore
+import com.hereliesaz.illumera.data.taste.hidesId
+import com.hereliesaz.illumera.data.taste.TitleRemovalService
 import com.hereliesaz.illumera.data.trakt.TraktSyncManager
 import com.hereliesaz.illumera.data.trakt.traktIdsFor
 import com.hereliesaz.illumera.data.wutch.WutchManager
@@ -104,6 +108,13 @@ data class MediaActionTarget(
     }
 }
 
+/** What Trakt holds about one title, for the Details page: collection membership and the viewer's rating. */
+data class TraktTitleState(
+    val connected: Boolean = false,
+    val inCollection: Boolean = false,
+    val rating: Int? = null
+)
+
 data class MediaActionState(
     val inWatchlist: Boolean = false,
     val watched: Boolean = false,
@@ -118,7 +129,8 @@ private data class ResolvedMediaTarget(
     val title: String,
     val poster: String?,
     val videos: List<MetaVideo>,
-    val traktAvailable: Boolean
+    val traktAvailable: Boolean,
+    val genres: List<String> = emptyList()
 )
 
 @HiltViewModel
@@ -131,7 +143,14 @@ class MediaActionsViewModel @Inject constructor(
     private val tasteStore: TasteStore,
     private val tmdbService: com.hereliesaz.illumera.data.tmdb.TmdbService,
     // Addon `library` event resource (Stremio protocol) for watched/unwatched marks.
-    private val addonEvents: com.hereliesaz.illumera.data.repository.AddonEventDispatcher
+    private val addonEvents: com.hereliesaz.illumera.data.repository.AddonEventDispatcher,
+    private val titleRemovalService: TitleRemovalService,
+    // Retry-queued Trakt collection / hidden-recommendation writes (see TraktIntegration).
+    private val traktIntegration: com.hereliesaz.illumera.data.trakt.TraktIntegration,
+    // Pushes local library changes to the Stremio account after the action.
+    private val stremioLibrarySyncManager: com.hereliesaz.illumera.data.auth.StremioLibrarySyncManager,
+    // Love / Like / Don't like are Trakt ratings (10 / 8 / 2); see TraktSignalSyncer.
+    private val traktSignalSyncer: com.hereliesaz.illumera.data.trakt.TraktSignalSyncer
 ) : ViewModel() {
 
     suspend fun loadState(target: MediaActionTarget): MediaActionState = withContext(Dispatchers.IO) {
@@ -155,6 +174,35 @@ class MediaActionsViewModel @Inject constructor(
             )
         }
     }
+
+    /** Trakt-backed state of [target] (not connected or no Trakt identity: [TraktTitleState] defaults). */
+    suspend fun traktTitleState(target: MediaActionTarget): TraktTitleState = withContext(Dispatchers.IO) {
+        val ownerProfileId = profileConfigurationManager.activeProfileId.value
+            ?: return@withContext TraktTitleState()
+        profileConfigurationManager.withActiveProfileRuntime(ownerProfileId) {
+            val resolved = resolveTarget(target)
+            if (!resolved.traktAvailable || !traktSyncManager.isTraktConnected()) {
+                TraktTitleState()
+            } else {
+                TraktTitleState(
+                    connected = true,
+                    inCollection = traktSyncManager.isInTraktCollection(resolved.canonicalId),
+                    rating = traktSyncManager.traktRatingFor(resolved.canonicalId, target.id, target.parentSeriesId)
+                )
+            }
+        }
+    }
+
+    /** Adds/removes the title in the Trakt collection (queued for retry); true once Trakt accepted it. */
+    suspend fun setTraktCollection(target: MediaActionTarget, inCollection: Boolean): Boolean =
+        withContext(Dispatchers.IO) {
+            val ownerProfileId = profileConfigurationManager.activeProfileId.value ?: return@withContext false
+            profileConfigurationManager.withActiveProfileRuntime(ownerProfileId) {
+                val resolved = resolveTarget(target)
+                resolved.traktAvailable &&
+                    traktIntegration.setInCollection(resolved.canonicalId, resolved.type, inCollection)
+            }
+        }
 
     fun toggleWatchlist(target: MediaActionTarget) {
         val ownerProfileId = profileConfigurationManager.activeProfileId.value ?: return
@@ -184,6 +232,7 @@ class MediaActionsViewModel @Inject constructor(
                     }
                 }
             }
+            stremioLibrarySyncManager.requestSync()
         }
     }
 
@@ -203,6 +252,7 @@ class MediaActionsViewModel @Inject constructor(
                     else -> toggleMovieWatched(resolved, currentlyWatched)
                 }
             }
+            stremioLibrarySyncManager.requestSync()
         }
     }
 
@@ -212,17 +262,76 @@ class MediaActionsViewModel @Inject constructor(
             profileConfigurationManager.withActiveProfileRuntime(ownerProfileId) {
                 val resolved = resolveTarget(target)
                 if (!resolved.traktAvailable) return@withActiveProfileRuntime
-                if (currentlyInLibrary) {
-                    traktSyncManager.pushRemoveFromCollection(resolved.canonicalId, resolved.type)
-                } else {
-                    traktSyncManager.pushAddToCollection(resolved.canonicalId, resolved.type)
-                }
+                traktIntegration.setInCollection(resolved.canonicalId, resolved.type, !currentlyInLibrary)
             }
+        }
+    }
+
+    /** The menu's "Remove" (see [RemoveContext]). Episodes have none. */
+    fun remove(target: MediaActionTarget, context: RemoveContext) {
+        if (target.type == "episode") return
+        val ownerProfileId = profileConfigurationManager.activeProfileId.value ?: return
+        viewModelScope.launch(Dispatchers.IO) {
+            if (context is RemoveContext.Custom) {
+                context.action(target)
+                return@launch
+            }
+            val resolved = resolveTarget(target)
+            val ids = setOf(target.id, resolved.canonicalId)
+            val type = if (resolved.type == "movie") "movie" else "series"
+            when (context) {
+                RemoveContext.ContinueWatching -> titleRemovalService.removeFromContinueWatching(
+                    ownerProfileId, resolved.canonicalId, type, ids, resolved.traktAvailable
+                )
+                RemoveContext.Library -> {
+                    titleRemovalService.forget(
+                        ownerProfileId, resolved.canonicalId, type, resolved.traktAvailable
+                    )
+                    // "Removed here and on Trakt" includes the Trakt Library (collection) entry.
+                    if (resolved.traktAvailable && traktSyncManager.isInTraktCollection(resolved.canonicalId)) {
+                        traktIntegration.setInCollection(resolved.canonicalId, resolved.type, false)
+                    }
+                }
+                RemoveContext.HideTitle -> {
+                    // TMDB-sourced screens know titles only by TMDB id.
+                    val tmdbId = try {
+                        tmdbService.ensureTmdbId(resolved.canonicalId, tmdbService.normalizeMediaType(resolved.type))
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
+                    } catch (_: Exception) {
+                        null
+                    }
+                    // The IMDb alias too, so a title hidden from a TMDB rail (known as "tmdb:N")
+                    // also leaves the Home rows, which carry IMDb ids.
+                    val imdbAlias = tmdbId?.removePrefix("tmdb:")?.toIntOrNull()?.let { n ->
+                        try {
+                            tmdbService.tmdbToImdb(n, tmdbService.normalizeMediaType(resolved.type))
+                        } catch (cancelled: CancellationException) {
+                            throw cancelled
+                        } catch (_: Exception) {
+                            null
+                        }
+                    }
+                    val hideIds = ids + listOfNotNull(
+                        resolved.canonicalId, tmdbId?.removePrefix("tmdb:")?.let { "tmdb:$it" }, imdbAlias
+                    )
+                    titleRemovalService.hide(hideIds, type, resolved.title, resolved.poster)
+                    // Also hidden on the account when one is connected (queued, retried), so the
+                    // account can undo it; episodes map to their show and never get here.
+                    if (target.type != "episode") traktIntegration.hideTitle(hideIds, type)
+                }
+                is RemoveContext.Custom -> Unit
+            }
+            // Library / Continue Watching removals change history and bookmarks the account holds.
+            stremioLibrarySyncManager.requestSync()
         }
     }
 
     /** Active profile's verdicts, for screens that show them live (Details). */
     val tastes = tasteStore.entries
+
+    /** Titles removed with the card menu's "Remove", for screens that filter their own lists. */
+    val hiddenIds = titleRemovalService.hiddenIds
 
     /**
      * Records Like / Love / Don't like (null clears). An episode's verdict is its show's.
@@ -247,11 +356,26 @@ class MediaActionsViewModel @Inject constructor(
                     target.id.takeIf { target.type != "episode" },
                     tmdbId?.removePrefix("tmdb:")?.let { "tmdb:$it" }
                 )
-                tasteStore.set(ids, resolved.type, resolved.title, taste)
+                val previousTaste = tasteStore.tasteOf(resolved.canonicalId, target.parentSeriesId, target.id)
+                tasteStore.set(ids, resolved.type, resolved.title, taste, resolved.genres)
+                // Mirrors the verdict to Trakt (rating 10 / 8 / 2, or remove) when connected and
+                // enabled in Trakt settings; a failed send is retried from the outbox.
+                traktSignalSyncer.pushVerdict(ownerProfileId, ids, resolved.type, resolved.title, taste)
                 if (taste == Taste.LOVE && resolved.traktAvailable &&
                     !traktSyncManager.isInTraktCollection(resolved.canonicalId)
                 ) {
-                    traktSyncManager.pushAddToCollection(resolved.canonicalId, resolved.type)
+                    traktIntegration.setInCollection(resolved.canonicalId, resolved.type, true)
+                }
+                // Don't like also hides the title from Trakt's recommendations; clearing it undoes that.
+                if (resolved.traktAvailable) {
+                    if (taste == Taste.DISLIKE) {
+                        traktIntegration.setHiddenFromRecommendations(resolved.canonicalId, resolved.type, true)
+                    } else if (previousTaste == Taste.DISLIKE &&
+                        // A title also hidden with "Remove" stays hidden on the account.
+                        !titleRemovalService.hiddenIds.value.hidesId(resolved.canonicalId)
+                    ) {
+                        traktIntegration.setHiddenFromRecommendations(resolved.canonicalId, resolved.type, false)
+                    }
                 }
             }
         }
@@ -281,7 +405,8 @@ class MediaActionsViewModel @Inject constructor(
                 ?: target.parentSeriesPoster
                 ?: target.poster,
             videos = target.videos.ifEmpty { resolvedMeta?.videos.orEmpty() },
-            traktAvailable = traktIdsFor(canonicalId) != null
+            traktAvailable = traktIdsFor(canonicalId) != null,
+            genres = resolvedMeta?.genres.orEmpty()
         )
     }
 
@@ -310,11 +435,12 @@ class MediaActionsViewModel @Inject constructor(
                 lastWatched = System.currentTimeMillis(),
                 type = "movie",
                 watched = true,
-                scrobbled = resolved.traktAvailable
+                scrobbled = existing?.scrobbled ?: false
             )
         )
         if (resolved.traktAvailable) {
-            traktSyncManager.pushMovieWatched(resolved.canonicalId)
+            // `scrobbled` only on a confirmed push; a failed one stays queued in the history outbox.
+            if (traktSyncManager.pushMovieWatched(resolved.canonicalId)) dao.markHistoryScrobbled(resolved.canonicalId)
             wutchManager.onMarkedWatched(resolved.canonicalId)
         }
     }
@@ -352,11 +478,13 @@ class MediaActionsViewModel @Inject constructor(
                 lastWatched = System.currentTimeMillis(),
                 type = "series",
                 watched = true,
-                scrobbled = resolved.traktAvailable
+                scrobbled = existing?.scrobbled ?: false
             )
         )
         if (resolved.traktAvailable) {
-            traktSyncManager.pushEpisodeWatched(resolved.canonicalId, season, episode)
+            if (traktSyncManager.pushEpisodeWatched(resolved.canonicalId, season, episode)) {
+                dao.markHistoryScrobbled(playbackId)
+            }
             wutchManager.onMarkedWatched(resolved.canonicalId, season, episode)
         }
     }
@@ -409,7 +537,7 @@ class MediaActionsViewModel @Inject constructor(
                     lastWatched = now,
                     type = "series",
                     watched = true,
-                    scrobbled = resolved.traktAvailable
+                    scrobbled = prior?.scrobbled ?: false
                 )
             }
         )
@@ -429,11 +557,15 @@ class MediaActionsViewModel @Inject constructor(
             )
         )
         if (resolved.traktAvailable) {
-            traktSyncManager.pushSeriesEpisodesWatched(
+            val confirmed = traktSyncManager.pushSeriesEpisodesWatched(
                 resolved.canonicalId,
                 episodes.map { it.season to it.episode },
                 watched = true
             )
+            // `scrobbled` only on a confirmed push; otherwise the history outbox retries it.
+            if (confirmed) {
+                episodes.forEach { dao.markHistoryScrobbled("${resolved.canonicalId}:${it.season}:${it.episode}") }
+            }
         }
     }
 
@@ -540,6 +672,8 @@ fun MediaCardActionMenu(
     // Soundtracks are keyed by IMDb id; an episode uses its series id plus season/episode.
     val soundtrackImdbId = remember(target.key) { soundtrackImdbIdOf(target) }
     var showSoundtrack by remember(target.key) { mutableStateOf(false) }
+    val removeContext = LocalCardRemoveContext.current.takeIf { target.type != "episode" }
+    var confirmRemove by remember(target.key) { mutableStateOf(false) }
 
     DropdownMenu(
         expanded = expanded,
@@ -665,6 +799,31 @@ fun MediaCardActionMenu(
                 viewModel.toggleTraktLibrary(target, inTraktLibrary)
                 state = state?.copy(inTraktCollection = !inTraktLibrary)
                 onDismissRequest()
+            }
+        )
+        if (removeContext != null) {
+            HorizontalDivider()
+            DropdownMenuItem(
+                text = { Text(removeLabel(removeContext)) },
+                leadingIcon = { Icon(Icons.Default.Delete, contentDescription = null) },
+                onClick = {
+                    onDismissRequest()
+                    if (removeNeedsConfirmation(removeContext)) confirmRemove = true
+                    else viewModel.remove(target, removeContext)
+                }
+            )
+        }
+    }
+
+    if (confirmRemove && removeContext != null) {
+        com.hereliesaz.illumera.ui.settings.DisconnectConfirmDialog(
+            title = "Remove title?",
+            message = removeConfirmationText(target.title),
+            confirmText = "Remove",
+            onDismiss = { confirmRemove = false },
+            onConfirm = {
+                confirmRemove = false
+                viewModel.remove(target, removeContext)
             }
         )
     }

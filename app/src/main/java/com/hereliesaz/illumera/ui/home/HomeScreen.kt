@@ -1,5 +1,6 @@
 package com.hereliesaz.illumera.ui.home
 
+import com.hereliesaz.illumera.data.taste.dismissedAt
 import com.hereliesaz.illumera.ui.utils.CardImages
 import com.hereliesaz.illumera.ui.utils.ImagePrefetcher
 import com.hereliesaz.illumera.ui.utils.backdropDecodeSize
@@ -134,6 +135,7 @@ fun HomeScreen(
     entryRequester: FocusRequester,
     drawerRequester: FocusRequester,
     viewModel: HomeViewModel = hiltViewModel(),
+    mediaActions: com.hereliesaz.illumera.ui.components.MediaActionsViewModel = hiltViewModel(),
     currentProfile: ProfileEntity?,
     onMovieClick: (MetaItem) -> Unit,
     onViewMore: (String, List<MetaItem>, String) -> Unit = { _, _, _ -> }
@@ -148,9 +150,22 @@ fun HomeScreen(
     // The remembered card is its own flow: a focus move must not re-emit the rows.
     val rememberedFocusKey by viewModel.lastFocusedKey.collectAsStateWithLifecycle()
     val personalRowSettings by viewModel.personalRowSettings.collectAsStateWithLifecycle()
-    val seedVotes = remember(tab, personalRowSettings.approved, viewModel) {
+    val approvedSeeds by viewModel.approvedSeeds.collectAsStateWithLifecycle()
+    val seedVotes = remember(tab, approvedSeeds, viewModel, mediaActions) {
         if (tab != DashboardTab.HOME) null
-        else SeedVotes(personalRowSettings.approved, viewModel::approveSeed, viewModel::rejectSeed)
+        else SeedVotes(
+            approvedSeeds,
+            onApprove = { seed, type, title ->
+                // A thumbs vote is a Like / Don't like verdict: the card menu's rating path writes
+                // the local taste and the Trakt rating (queued on failure).
+                val verdict = viewModel.approveSeed(seed)
+                if (verdict.change) mediaActions.setTaste(com.hereliesaz.illumera.ui.components.MediaActionTarget(id = seed, type = type, title = title), verdict.taste)
+            },
+            onReject = { seed, type, title ->
+                val verdict = viewModel.rejectSeed(seed)
+                if (verdict.change) mediaActions.setTaste(com.hereliesaz.illumera.ui.components.MediaActionTarget(id = seed, type = type, title = title), verdict.taste)
+            }
+        )
     }
     // Sort chosen on a streaming-service row's header, by row id.
     val rowSortOrders by viewModel.rowSortOrders.collectAsStateWithLifecycle()
@@ -256,6 +271,7 @@ fun HomeScreen(
             // Sort chips on the streaming-service rows' headers.
             LocalRowSorts provides rowSorts,
             LocalRowWatchedFilter provides rowWatchedFilter
+            // The shimmer clock is provided once at the app root (MainActivity).
         ) {
         // LOGIC: If we are just starting OR the ViewModel is loading, show the Loading Box.
         // This box accepts focus immediately, which forces the NavDrawer to collapse.
@@ -466,8 +482,8 @@ fun CinematicLayout(
     val nextUpKey = remember(state.seriesNextUp) {
         state.seriesNextUp.map { "${it.seriesId}:${it.isComplete}:${it.nextSeason}:${it.nextEpisode}:${it.updatedAt}:${it.poster != null}" }
     }
-    val historyItems = remember(historyKey, nextUpKey) {
-        buildContinueWatchingItems(state.history, state.seriesNextUp)
+    val historyItems = remember(historyKey, nextUpKey, state.dismissedContinueWatching) {
+        buildContinueWatchingItems(state.history, state.seriesNextUp, state.dismissedContinueWatching)
     }
 
     // Empty genres have no focusable row. Preserve the original index for
@@ -494,13 +510,24 @@ fun CinematicLayout(
             ) onLoadMore(row.id)
         }
     }
+    // A row Hide watched emptied asks for more titles once per change: nothing focusable is left
+    // in it to trigger paging, so the screen does it.
+    val requestedHiddenRows = remember(state.loadedScreen, state.loadedProfileId) { mutableSetOf<String>() }
+    LaunchedEffect(state.mixedRows) {
+        state.mixedRows.forEach { row ->
+            if (row is CategoryRow && row.items.isEmpty() && row.hiddenCount > 0 &&
+                requestedHiddenRows.add("${row.id}#${row.hiddenCount}")
+            ) onLoadMore(row.id)
+        }
+    }
     // Preserve original poster indices while ranking rows for the active profile.
     val visibleMixedRows = remember(
         state.mixedRows, state.loadedScreen, state.watchedIds, state.likedIds, revealedGenres.size
     ) {
         val original = state.mixedRows.withIndex().filter { (_, row) ->
             when (row) {
-                is CategoryRow -> row.items.isNotEmpty() || row.id in revealedGenres
+                // A row emptied by Hide watched stays (as placeholders), never drops out and back in.
+                is CategoryRow -> row.items.isNotEmpty() || row.hiddenCount > 0 || row.id in revealedGenres
                 is HubGroupRow -> row.items.isNotEmpty()
                 else -> true
             }
@@ -824,7 +851,10 @@ fun CinematicLayout(
                                     onPositionChanged = { onScrollPositionChange("history", it) }
                                 )
 
-                                InfiniteLoopRow(
+                                androidx.compose.runtime.CompositionLocalProvider(
+ com.hereliesaz.illumera.ui.components.LocalCardRemoveContext provides com.hereliesaz.illumera.ui.components.RemoveContext.ContinueWatching
+) {
+InfiniteLoopRow(
                                     startPadding = startPadding,
                                     isTopNav = isTopNav,
                                     rowIndex = -1,
@@ -872,6 +902,7 @@ fun CinematicLayout(
                                         }
                                     }
                                 )
+}
                                 Spacer(Modifier.height(cinematicRailTrailingSpace(historyRowActive)))
                                 }
                             }
@@ -1045,6 +1076,9 @@ fun CinematicLayout(
                                             titleActions = rowTitleActions(item)
                                         )
                                         Spacer(Modifier.height(cinematicRailTrailingSpace(categoryRowActive)))
+                                    } else if (item.hiddenCount > 0) {
+                                        PlaceholderRow(item, startPadding)
+                                        Spacer(Modifier.height(cinematicRailTrailingSpace(false)))
                                     }
                                     }
                                 }
@@ -1341,7 +1375,9 @@ private fun resolveEffectiveFocusKey(
  */
 internal fun buildContinueWatchingItems(
     history: List<WatchHistoryEntity>,
-    seriesNextUp: List<com.hereliesaz.illumera.data.model.SeriesNextUpEntity> = emptyList()
+    seriesNextUp: List<com.hereliesaz.illumera.data.model.SeriesNextUpEntity> = emptyList(),
+    // Titles removed from the row, by when; they return only when watched after that.
+    dismissed: Map<String, Long> = emptyMap()
 ): List<MetaItem> {
     val result = mutableListOf<Pair<Long, MetaItem>>()
     val seriesIdsIncluded = mutableSetOf<String>()
@@ -1368,6 +1404,7 @@ internal fun buildContinueWatchingItems(
         val chosen = entries.filter { isEpisodePlaybackId(it.id) }.maxByOrNull { it.lastWatched }
             ?: entries.maxByOrNull { it.lastWatched }
             ?: return@forEach
+        if ((dismissed.dismissedAt(canonicalId) ?: Long.MIN_VALUE) >= chosen.lastWatched) return@forEach
         seriesIdsIncluded.add(canonicalId)
         result.add(chosen.lastWatched to MetaItem(
             id = canonicalId,
@@ -1381,6 +1418,7 @@ internal fun buildContinueWatchingItems(
     }
 
     movieById.values.forEach { entry ->
+        if ((dismissed.dismissedAt(entry.id) ?: Long.MIN_VALUE) >= entry.lastWatched) return@forEach
         result.add(entry.lastWatched to MetaItem(
             id = entry.id,
             type = "movie",
@@ -1398,6 +1436,7 @@ internal fun buildContinueWatchingItems(
     for (nextUp in seriesNextUp) {
         // Already shown as in-progress, or a duplicate next-up row
         if (!seriesIdsIncluded.add(nextUp.seriesId)) continue
+        if ((dismissed.dismissedAt(nextUp.seriesId) ?: Long.MIN_VALUE) >= nextUp.updatedAt) continue
 
         // Check if the next episode has aired (null = assume aired)
         val released = nextUp.nextReleased
@@ -1481,8 +1520,8 @@ fun SimpleLayout(
     val nextUpKey = remember(state.seriesNextUp) {
         state.seriesNextUp.map { "${it.seriesId}:${it.isComplete}:${it.nextSeason}:${it.nextEpisode}:${it.updatedAt}:${it.poster != null}" }
     }
-    val historyItems = remember(historyKey, nextUpKey) {
-        buildContinueWatchingItems(state.history, state.seriesNextUp)
+    val historyItems = remember(historyKey, nextUpKey, state.dismissedContinueWatching) {
+        buildContinueWatchingItems(state.history, state.seriesNextUp, state.dismissedContinueWatching)
     }
 
     // Proactive metadata fetch for continue watching cards (posters + landscape)
@@ -1497,14 +1536,14 @@ fun SimpleLayout(
         state.mixedRows.forEach { row ->
             if (row is CategoryRow && row.items.isEmpty() &&
                 (row.id.startsWith("catalog-home:") || row.id.startsWith("catalog-aggregate:")) &&
-                requestedEmptyRows.add(row.id)
+                requestedEmptyRows.add("${row.id}#${row.hiddenCount}")
             ) onLoadMore(row.id)
         }
     }
     val simpleRows = remember(state.mixedRows) {
         state.mixedRows.filter { row ->
             when (row) {
-                is CategoryRow -> row.items.isNotEmpty()
+                is CategoryRow -> row.items.isNotEmpty() || row.hiddenCount > 0
                 is HubGroupRow -> row.items.isNotEmpty()
                 else -> true
             }
@@ -1641,7 +1680,10 @@ fun SimpleLayout(
                         onPositionChanged = { onScrollPositionChange("history", it) }
                     )
 
-                    InfiniteLoopRow(
+                    androidx.compose.runtime.CompositionLocalProvider(
+ com.hereliesaz.illumera.ui.components.LocalCardRemoveContext provides com.hereliesaz.illumera.ui.components.RemoveContext.ContinueWatching
+) {
+InfiniteLoopRow(
                         startPadding = startPadding,
                         isTopNav = isTopNav,
                         rowIndex = -1,
@@ -1668,6 +1710,7 @@ fun SimpleLayout(
                         enrichedItems = state.enrichedMeta,
                         rowHeight = if (isLandscapeContinueWatching) 140.dp else 210.dp
                     )
+}
                 }
             }
 
@@ -1688,7 +1731,9 @@ fun SimpleLayout(
                     }
                 }
             ) { rowIndex, item ->
-                when (item) {
+                if (item is CategoryRow && item.items.isEmpty()) {
+                    PlaceholderRow(item, startPadding)
+                } else when (item) {
                     is HubGroupRow -> {
 
                         // Create list state with saved scroll position for this hub row

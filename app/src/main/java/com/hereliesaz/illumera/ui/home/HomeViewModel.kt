@@ -150,6 +150,8 @@ class HomeViewModel @Inject constructor(
     private val similarTitlesEngine: com.hereliesaz.illumera.data.recommend.SimilarTitlesEngine,
     private val tasteStore: com.hereliesaz.illumera.data.taste.TasteStore,
     private val personalRowPrefs: com.hereliesaz.illumera.data.recommend.PersonalRowPrefs,
+    private val hiddenTitlesStore: com.hereliesaz.illumera.data.taste.HiddenTitlesStore,
+    private val continueWatchingDismissals: com.hereliesaz.illumera.data.taste.ContinueWatchingDismissals,
     val memoryMonitor: com.hereliesaz.illumera.data.memory.MemoryMonitor
 ) : ViewModel() {
 
@@ -163,20 +165,37 @@ class HomeViewModel @Inject constructor(
         super.onCleared()
     }
 
-    /** Thumbs up on a personal row's header: favor its seed title. */
-    fun approveSeed(seedId: String) = personalRowPrefs.approve(seedId)
+    /**
+     * Thumbs up on a personal row's header. The vote is the Like verdict (see [SeedVerdict]): the
+     * returned verdict, when [SeedVerdict.change], is what the caller writes through the card
+     * menu's rating path (local taste + Trakt rating, queued on failure).
+     */
+    fun approveSeed(seedId: String): com.hereliesaz.illumera.data.recommend.SeedVerdict {
+        val was = seedId in approvedSeeds.value
+        val verdict = com.hereliesaz.illumera.data.recommend.SeedVerdict.onApprove(was, tasteStore.tasteOf(seedId))
+        personalRowPrefs.setApproved(seedId, verdict.approved)
+        return verdict
+    }
 
     /**
-     * Thumbs down: never seed from this title again. The row leaves at once; the rebuild
-     * (from cached seed results) fills its place.
+     * Thumbs down: the Don't like verdict, so never seed from (or suggest) this title again. The row
+     * leaves at once; the rebuild (from cached seed results) fills its place.
      */
-    fun rejectSeed(seedId: String) {
+    fun rejectSeed(seedId: String): com.hereliesaz.illumera.data.recommend.SeedVerdict {
         _state.update { s ->
             s.copy(personalRows = s.personalRows.filterNot {
                 com.hereliesaz.illumera.data.recommend.PersonalRowPrefs.seedOf(it.id) == seedId
             })
         }
         personalRowPrefs.reject(seedId)
+        return com.hereliesaz.illumera.data.recommend.SeedVerdict.onReject(tasteStore.tasteOf(seedId))
+    }
+
+    /** Seeds shown as thumbed up: local votes plus Like / Love verdicts (incl. those pulled from Trakt). */
+    val approvedSeeds: StateFlow<Set<String>> by lazy {
+        kotlinx.coroutines.flow.combine(personalRowPrefs.settings, tasteStore.entries) { settings, tastes ->
+            com.hereliesaz.illumera.data.recommend.SeedVerdict.approvedSeeds(settings.approved, tastes)
+        }.stateIn(viewModelScope, kotlinx.coroutines.flow.SharingStarted.Eagerly, emptySet())
     }
 
     /** Row counts and thumbs votes, for the personal rows' header controls. */
@@ -480,7 +499,8 @@ class HomeViewModel @Inject constructor(
         val enrichedMeta: Map<String, MetaItem> = emptyMap(),
         val tmdbEnabled: Boolean = false,
         val tmdbEnrichedIds: Set<String> = emptySet(),
-        val dislikedIds: Set<String> = emptySet(), // "Don't like" verdicts; hidden everywhere
+        val dislikedIds: Set<String> = emptySet(), // "Don't like" verdicts and removed titles; hidden everywhere
+        val dismissedContinueWatching: Map<String, Long> = emptyMap(),
         // Home only: "More like …" / "Because you watched …" rows (counts set in Settings), shown above catalogs
         val personalRows: List<CategoryRow> = emptyList()
     )
@@ -490,11 +510,18 @@ class HomeViewModel @Inject constructor(
     init {
         // Don't like hides a title on every discovery screen at once.
         viewModelScope.launch {
-            tasteStore.entries.collect { entries ->
-                val disliked = entries.values
+            combine(tasteStore.entries, hiddenTitlesStore.ids) { entries, hidden ->
+                entries.values
                     .filter { it.taste == com.hereliesaz.illumera.data.taste.Taste.DISLIKE }
                     .mapTo(mutableSetOf()) { it.id }
+                    .also { it.addAll(hidden) }
+            }.collect { disliked ->
                 _state.update { it.copy(dislikedIds = disliked) }
+            }
+        }
+        viewModelScope.launch {
+            continueWatchingDismissals.dismissed.collect { dismissed ->
+                _state.update { it.copy(dismissedContinueWatching = dismissed) }
             }
         }
     }
@@ -1818,8 +1845,10 @@ class HomeViewModel @Inject constructor(
                             history.filter(WatchHistoryEntity::hasPlaybackEvidence)
                                 .map { it.seriesId ?: it.id.substringBefore(':') }.distinct()
                         },
-                        personalRowPrefs.settings
-                    ) { history, settings -> history to settings }
+                        personalRowPrefs.settings,
+                        // Ratings, hidden items, verdicts and watch signals reshape seeds and rankings.
+                        similarTitlesEngine.signalVersion
+                    ) { history, settings, _ -> history to settings }
                         .collectLatest { (history, settings) ->
                             val rows = try {
                                 similarTitlesEngine.personalRows(

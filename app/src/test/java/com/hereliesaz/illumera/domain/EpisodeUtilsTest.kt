@@ -161,4 +161,24 @@ class EpisodeUtilsTest {
         assertEquals(2_997, next?.episode)
         assertTrue("took ${elapsedMs}ms", elapsedMs < 500)
     }
+
+    @Test
+    fun hasAiredUsesUtcWithOneDayGrace() {
+        val today = java.time.LocalDate.of(2026, 5, 10)
+        assertTrue(MetaVideo(released = "2026-05-10T00:00:00.000Z").hasAired(today))
+        // Tomorrow in UTC is already today somewhere west of Greenwich: one day of grace.
+        assertTrue(MetaVideo(released = "2026-05-11").hasAired(today))
+        assertFalse(MetaVideo(released = "2026-05-12").hasAired(today))
+        assertTrue(MetaVideo(released = "not-a-date").hasAired(today))
+    }
+
+    @Test
+    fun findNextEpisodeParsesSeasonAndEpisodeFromUnknownPlaybackId() {
+        val episodes = listOf(
+            MetaVideo(id = "a", season = 1, episode = 1, released = "2000-01-01"),
+            MetaVideo(id = "b", season = 1, episode = 2, released = "2000-01-01")
+        )
+        // The id's series prefix differs from the one passed in (e.g. an alias id).
+        assertEquals("b", findNextEpisode("show", "tt0001:variant=x%3Ay:1:1", episodes)?.id)
+    }
 }

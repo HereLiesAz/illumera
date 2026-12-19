@@ -129,13 +129,41 @@ class WutchManager @Inject constructor(
         val profile = profileId
         val apiKey = apiKey()
         val keyId = runCatching { secure.getInt(key(KEY_ID, profile), -1) }.getOrDefault(-1)
-        if (apiKey != null && keyId >= 0) quietly("revoke key") { api.revokeApiKey(apiKey, keyId) }
+        // A forked profile holds a copy of the same key; revoking it would sign that profile out.
+        val sharedWithOtherProfile = apiKey != null && runCatching {
+            secure.all.any { (k, v) -> k.startsWith("${KEY_API}_") && k != key(KEY_API, profile) && v == apiKey }
+        }.getOrDefault(false)
+        if (apiKey != null && keyId >= 0 && !sharedWithOtherProfile) quietly("revoke key") { api.revokeApiKey(apiKey, keyId) }
         secure.edit {
             remove(key(KEY_API, profile))
             remove(key(KEY_USER, profile))
             remove(key(KEY_ID, profile))
         }
         _username.value = null
+    }
+
+    /** Copies the wutch.tv key, username and key id between profiles (profile fork). False if storage fails. */
+    fun copyForProfile(sourceProfileId: Int, targetProfileId: Int): Boolean = runCatching {
+        val apiKey = secure.getString(key(KEY_API, sourceProfileId), null)
+        val user = secure.getString(key(KEY_USER, sourceProfileId), null)
+        val keyId = secure.getInt(key(KEY_ID, sourceProfileId), -1)
+        secure.edit(commit = true) {
+            if (apiKey != null) putString(key(KEY_API, targetProfileId), apiKey) else remove(key(KEY_API, targetProfileId))
+            if (user != null) putString(key(KEY_USER, targetProfileId), user) else remove(key(KEY_USER, targetProfileId))
+            if (keyId >= 0) putInt(key(KEY_ID, targetProfileId), keyId) else remove(key(KEY_ID, targetProfileId))
+        }
+        true
+    }.getOrDefault(false)
+
+    /** Erases a deleted profile's wutch.tv credentials so a reused id can't inherit them. */
+    fun clearForProfile(profileId: Int) {
+        runCatching {
+            secure.edit(commit = true) {
+                remove(key(KEY_API, profileId))
+                remove(key(KEY_USER, profileId))
+                remove(key(KEY_ID, profileId))
+            }
+        }
     }
 
     // ── Import ──

@@ -27,6 +27,10 @@ class TraktAuthInterceptor @Inject constructor(
     @Volatile private var refreshInFlight: Deferred<String?>? = null
 
     override fun intercept(chain: Interceptor.Chain): Response {
+        // Public endpoints take the client id only: no token, no refresh, no sign-in state.
+        if (TraktPublicPaths.isPublic(chain.request())) {
+            return chain.proceed(withPublicHeaders(chain.request()))
+        }
         var token = traktAuthManager.getAccessToken()
 
         // Fix #7: proactively refresh if token is expired or about to expire

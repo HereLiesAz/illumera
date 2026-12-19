@@ -13,8 +13,13 @@ import javax.inject.Inject
 class SettingsViewModel @Inject constructor(
     private val profileMutationCoordinator: ProfileMutationCoordinator,
     private val personalRowPrefs: com.hereliesaz.illumera.data.recommend.PersonalRowPrefs,
-    private val torrentVpnGuard: com.hereliesaz.illumera.data.torrent.TorrentVpnGuard
+    private val torrentVpnGuard: com.hereliesaz.illumera.data.torrent.TorrentVpnGuard,
+    private val playerInfoPreference: com.hereliesaz.illumera.data.player.PlayerInfoPreference
 ) : ViewModel() {
+
+    /** The player's info panel toggle (also on the player's last button): one setting for every video. */
+    val playerInfoEnabled = playerInfoPreference.enabled
+    fun setPlayerInfoEnabled(value: Boolean) = playerInfoPreference.setEnabled(value)
 
     /** "Require VPN for torrents": off by default, persists until the viewer turns it off. */
     val torrentVpnRequired = torrentVpnGuard.required

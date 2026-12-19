@@ -287,7 +287,8 @@ class WatchlistViewModelTest {
             )
         ))
         val viewModel = WatchlistViewModel(
-            dao = dao, repository = mockk(relaxed = true), profileConfigurationManager = profileManager
+            dao = dao, repository = mockk(relaxed = true), profileConfigurationManager = profileManager,
+            titleRemovalService = mockk(relaxed = true), traktIntegration = mockk(relaxed = true)
         )
         val collector = backgroundScope.launch { viewModel.libraryEntries.collect {} }
         runCurrent()
@@ -343,7 +344,9 @@ class WatchlistViewModelTest {
         val viewModel = WatchlistViewModel(
             dao = dao,
             repository = mockk<AddonRepository>(relaxed = true),
-            profileConfigurationManager = profileManager
+            profileConfigurationManager = profileManager,
+            titleRemovalService = mockk(relaxed = true),
+            traktIntegration = mockk(relaxed = true)
         )
 
         val collector = backgroundScope.launch {
@@ -377,7 +380,9 @@ class WatchlistViewModelTest {
         val viewModel = WatchlistViewModel(
             dao = dao,
             repository = mockk<AddonRepository>(relaxed = true),
-            profileConfigurationManager = profileManager
+            profileConfigurationManager = profileManager,
+            titleRemovalService = mockk(relaxed = true),
+            traktIntegration = mockk(relaxed = true)
         )
 
         val movieCollector = backgroundScope.launch {

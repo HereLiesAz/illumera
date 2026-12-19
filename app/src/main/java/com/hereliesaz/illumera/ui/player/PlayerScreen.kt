@@ -29,6 +29,7 @@ import com.hereliesaz.illumera.ui.player.base.PlaybackSettings
 import com.hereliesaz.illumera.ui.player.base.ExoPlayerBackend
 import com.hereliesaz.illumera.ui.player.base.PlayerBackendFactory
 import com.hereliesaz.illumera.ui.player.base.PlayerBackendType
+import com.hereliesaz.illumera.ui.player.base.PlayerInfo
 import com.hereliesaz.illumera.ui.player.base.PlayerLoadRequest
 import com.hereliesaz.illumera.ui.player.base.PlayerSourceOption
 import com.hereliesaz.illumera.ui.player.base.PlayerSubtitleSource
@@ -97,8 +98,11 @@ fun PlayerScreen(
     debridSources: List<com.hereliesaz.illumera.data.model.debrid.DebridSourceEntry> = emptyList(),
     debridStatuses: Map<String, com.hereliesaz.illumera.data.model.debrid.DebridSourceStatus> = emptyMap(),
     onRefreshDebridStatuses: (suspend () -> Unit)? = null,
+    /** What the info panel says about the playing title; null hides the Info button. */
+    playerInfo: PlayerInfo? = null,
     viewModel: PlayerViewModel = hiltViewModel()
 ) {
+    val infoPanelEnabled by viewModel.infoPanelEnabled.collectAsStateWithLifecycle()
     val context = LocalContext.current
     val hostView = LocalView.current
     val lifecycleOwner = LocalLifecycleOwner.current
@@ -207,8 +211,11 @@ fun PlayerScreen(
     }
 
     // Stop previous episode when switching to a new one
+    // The episode the autoplay hand-off already scrobbled and saved as finished: its stop must
+    // not be written a second time when the episode id changes.
+    var handOffFinalizedId by remember { mutableStateOf<String?>(null) }
     LaunchedEffect(movieId) {
-        if (lastScrobbleId != movieId && lastScrobbleDurationMs > 0L) {
+        if (lastScrobbleId != movieId && lastScrobbleDurationMs > 0L && handOffFinalizedId != lastScrobbleId) {
             viewModel.scrobbleStop(lastScrobbleId, mediaType, lastScrobblePositionMs, lastScrobbleDurationMs)
         }
         lastScrobbleId = movieId
@@ -404,6 +411,37 @@ fun PlayerScreen(
         }
     }
 
+    // Autoplay hand-off: record the finished episode as completed (position = duration) before the
+    // next one opens, so a rewatch's end never leaves it half-done or un-scrobbled. A manual skip
+    // from the middle of an episode keeps its real position.
+    val handOffToNextEpisode: ((String?) -> Unit)? = onAutoplayNextEpisode?.let { handler ->
+        { currentSourceUrl: String? ->
+            val live = playbackController.uiState.value
+            val duration = live.durationMs.takeIf { it > 0L }
+            if (duration != null && live.errorMessage.isNullOrBlank() && handOffFinalizedId != movieId &&
+                !movieId.startsWith("trailer_") && !movieId.startsWith("debrid_")
+            ) {
+                val position = live.positionMs.coerceAtLeast(0L)
+                val finished = viewModel.isCompleted(position, duration, mediaType)
+                val finalPosition = if (finished) duration else position
+                if (finished) {
+                    handOffFinalizedId = movieId
+                    viewModel.scrobbleStop(movieId, mediaType, finalPosition, duration)
+                }
+                viewModel.saveProgress(
+                    id = movieId,
+                    type = mediaType,
+                    title = title,
+                    poster = poster,
+                    position = finalPosition,
+                    duration = duration,
+                    seriesId = seriesId
+                )
+            }
+            handler(currentSourceUrl)
+        }
+    }
+
     // Only the automatic end-of-media path may advance the queue. Back and the explicit
     // exit button both preserve progress but return to the currently playing title.
     val persistAndBack: (Boolean) -> Unit = { automaticCompletion ->
@@ -506,7 +544,10 @@ fun PlayerScreen(
             onPlaybackCompleted = { persistAndBack(true) },
             skipSegmentInfo = skipSegmentInfo,
             nextEpisodeInfo = nextEpisodeInfo,
-            onAutoplayNextEpisode = onAutoplayNextEpisode,
+            onAutoplayNextEpisode = handOffToNextEpisode,
+            playerInfo = playerInfo,
+            infoPanelEnabled = infoPanelEnabled,
+            onInfoPanelEnabledChange = viewModel::setInfoPanelEnabled,
             autoplayEnabled = playbackSettings.autoplayNextEpisode,
             autoplayThresholdMode = playbackSettings.autoplayThresholdMode,
             autoplayThresholdPercent = playbackSettings.autoplayThresholdPercent,

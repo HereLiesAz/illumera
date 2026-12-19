@@ -536,6 +536,16 @@ fun PlaybackSettings(
                 onBack = onGoBack
             )
 
+            // INFO PANEL (the player's Info button, as a default)
+            val playerInfoOn by viewModel.playerInfoEnabled.collectAsState()
+            SettingToggleRow(
+                label = "Player Info Panel",
+                subtitle = "Show the title, release date and summary over the video while the controls are up (also the player's Info button)",
+                isChecked = playerInfoOn,
+                onCheckedChange = { viewModel.setPlayerInfoEnabled(it) },
+                onBack = onGoBack
+            )
+
             // SKIP INTRO
             SettingToggleRow(
                 label = "Skip Intro",

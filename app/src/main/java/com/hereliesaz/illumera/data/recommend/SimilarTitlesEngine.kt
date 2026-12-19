@@ -6,16 +6,17 @@ import com.hereliesaz.illumera.data.model.stremio.MetaItem
 import com.hereliesaz.illumera.data.model.tmdb.TmdbDetailsResponse
 import com.hereliesaz.illumera.data.model.tmdb.TmdbRecommendationResult
 import com.hereliesaz.illumera.data.remote.TmdbApiService
-import com.hereliesaz.illumera.data.remote.TraktSyncApiService
 import com.hereliesaz.illumera.data.taste.Taste
 import com.hereliesaz.illumera.data.taste.TasteStore
 import com.hereliesaz.illumera.data.tmdb.TmdbService
+import com.hereliesaz.illumera.data.trakt.TraktPublicRepository
 import com.hereliesaz.illumera.domain.CategoryRow
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
@@ -38,11 +39,15 @@ import kotlin.math.abs
 @Singleton
 class SimilarTitlesEngine @Inject constructor(
     private val tmdbApi: TmdbApiService,
-    private val traktApi: TraktSyncApiService,
+    private val traktPublic: TraktPublicRepository,
     private val tmdbService: TmdbService,
     private val tasteStore: TasteStore,
-    private val autoPlayedStore: AutoPlayedStore
+    private val autoPlayedStore: AutoPlayedStore,
+    private val tasteProfiles: TasteProfileProvider
 ) {
+    /** Changes whenever ratings, hidden items, verdicts or watch signals change; Home rebuilds rows on it. */
+    val signalVersion: Flow<Long> get() = tasteProfiles.version
+
     private val apiKey get() = BuildConfig.TMDB_API_KEY
     private val detailsCache = Collections.synchronizedMap(
         object : LinkedHashMap<String, TmdbDetailsResponse>(64, 0.75f, true) {
@@ -60,7 +65,7 @@ class SimilarTitlesEngine @Inject constructor(
         }
     )
 
-    private data class Seed(val id: String, val type: String)
+    private data class Seed(val id: String, val type: String, val lastWatched: Long = 0L)
 
     private class Candidate(
         val tmdbId: Int,
@@ -89,20 +94,25 @@ class SimilarTitlesEngine @Inject constructor(
         settings: PersonalRowSettings
     ): List<CategoryRow> = withContext(Dispatchers.IO) {
         if (apiKey.isBlank()) return@withContext emptyList()
+        val profile = tasteProfiles.current()
         val played = history
             .filter(WatchHistoryEntity::hasPlaybackEvidence)
             .sortedByDescending { it.lastWatched }
-            .mapNotNull(::seedOf)
+            .mapNotNull { entry -> seedOf(entry)?.copy(lastWatched = entry.lastWatched) }
             .distinctBy { it.id }
         val seeds = played
             .filter { tasteStore.tasteOf(it.id) != Taste.DISLIKE }
+            // Dropped shows and titles rated 4 or lower never seed a row.
+            .filterNot { profile.isBlockedSeed(it.id) }
             // Queue / suggested-list auto-plays say nothing about the viewer's taste.
             .filterNot { autoPlayedStore.contains(it.id) }
             .filterNot { it.id in settings.rejected }
+            // Best-loved first: rating, rewatches, Stremio completion and recency decay. With no
+            // signals this is plain newest-first, as before.
+            .sortedByDescending { profile.affinity(listOf(it.id), it.lastWatched) }
         if (seeds.isEmpty()) return@withContext emptyList()
         val tastes = tasteStore.entries.value.values
-        val lovedGenres = genreWeights(tastes.filter { it.taste != Taste.DISLIKE }
-            .map { Seed(it.id, it.type) to it.taste.weight }, language)
+        val lovedGenres = loadLovedGenres(profile, tastes, language)
         val disliked = tastes.filter { it.taste == Taste.DISLIKE }.mapTo(mutableSetOf()) { it.id }
         val exclude = hiddenIds + disliked + played.map { it.id }
 
@@ -129,7 +139,7 @@ class SimilarTitlesEngine @Inject constructor(
 
         val built = coroutineScope {
             plan.map { (prefix, label, seed) ->
-                async { Triple(prefix, label, seed) to similarTo(seed, language, lovedGenres) }
+                async { Triple(prefix, label, seed) to similarTo(seed, language, lovedGenres, profile) }
             }.awaitAll()
         }
         val usedItems = mutableSetOf<String>()
@@ -137,7 +147,10 @@ class SimilarTitlesEngine @Inject constructor(
             val (prefix, label, seed) = spec
             val (name, ranked) = result ?: return@mapNotNull null
             val items = ranked
-                .filter { it.id !in exclude && it.id !in usedItems && tasteStore.tasteOf(it.id) != Taste.DISLIKE }
+                .filter {
+                    it.id !in exclude && it.id !in usedItems && tasteStore.tasteOf(it.id) != Taste.DISLIKE &&
+                        !profile.isExcluded(it.id)
+                }
                 .take(MAX_ROW)
             if (items.size < MIN_ROW) return@mapNotNull null
             usedItems += items.map(MetaItem::id)
@@ -165,6 +178,24 @@ class SimilarTitlesEngine @Inject constructor(
         }?.also { detailsCache[key] = it }
     }
 
+    /**
+     * TMDB genre id → weight. Ratings and verdicts that already know their genres (Trakt extended
+     * info, or saved with the verdict) count directly; at most [GENRE_LOOKUPS] older verdicts
+     * without genres still cost a TMDB lookup each.
+     */
+    private suspend fun loadLovedGenres(
+        profile: TasteProfile,
+        tastes: Collection<com.hereliesaz.illumera.data.taste.TasteEntry>,
+        language: String
+    ): Map<Int, Double> {
+        val known = GenreIds.toIdWeights(profile.genreWeights())
+        val unknown = tastes.filter { it.taste != Taste.DISLIKE && it.genres.isEmpty() && profile.ratingOf(it.id) == null }
+        val looked = genreWeights(unknown.take(GENRE_LOOKUPS).map { Seed(it.id, it.type) to it.taste.weight }, language)
+        val out = HashMap(known)
+        looked.forEach { (id, w) -> out[id] = (out[id] ?: 0.0) + w }
+        return out
+    }
+
     /** Genre id → summed taste weight over the given titles. */
     private suspend fun genreWeights(titles: List<Pair<Seed, Int>>, language: String): Map<Int, Int> = coroutineScope {
         titles.take(30).map { (seed, weight) ->
@@ -180,18 +211,21 @@ class SimilarTitlesEngine @Inject constructor(
     private suspend fun similarTo(
         seed: Seed,
         language: String,
-        lovedGenres: Map<Int, Int>
+        lovedGenres: Map<Int, Double>,
+        profile: TasteProfile
     ): Pair<String, List<MetaItem>>? {
-        val key = "${seed.id}|$language|${lovedGenres.hashCode()}"
+        // Rankings depend on the genre weights and on who is excluded; plays and dates don't matter.
+        val key = "${seed.id}|$language|${lovedGenres.hashCode()}|${profile.exclusionKey}"
         rowCache[key]?.let { return it }
-        return buildSimilar(seed, language, lovedGenres)?.also { rowCache[key] = it }
+        return buildSimilar(seed, language, lovedGenres, profile)?.also { rowCache[key] = it }
     }
 
     /** Ranked candidates for [seed], unfiltered: callers drop watched, hidden and disliked ones. */
     private suspend fun buildSimilar(
         seed: Seed,
         language: String,
-        lovedGenres: Map<Int, Int>
+        lovedGenres: Map<Int, Double>,
+        profile: TasteProfile
     ): Pair<String, List<MetaItem>>? = coroutineScope {
         val mediaType = tmdbService.normalizeMediaType(seed.type)
         val tmdbId = tmdbService.ensureTmdbId(seed.id, mediaType)?.toIntOrNull() ?: return@coroutineScope null
@@ -202,11 +236,9 @@ class SimilarTitlesEngine @Inject constructor(
 
         val recs = async { safely { page(mediaType, tmdbId, language, similar = false) }.orEmpty() }
         val similar = async { safely { page(mediaType, tmdbId, language, similar = true) }.orEmpty() }
+        // Trakt's related titles are public: they work signed out and signed in alike.
         val related = async {
-            safely {
-                if (mediaType == "tv") traktApi.getRelatedShows(seed.id).body()?.map { it.ids }
-                else traktApi.getRelatedMovies(seed.id).body()?.map { it.ids }
-            }.orEmpty()
+            safely { traktPublic.related(mediaType, seed.id).map { it.ids } }.orEmpty()
         }
 
         val candidates = linkedMapOf<Int, Candidate>()
@@ -253,6 +285,7 @@ class SimilarTitlesEngine @Inject constructor(
             val result = candidate.result ?: return@mapNotNull null
             val id = candidate.imdbId ?: "tmdb:${candidate.tmdbId}"
             if (tasteStore.tasteOf("tmdb:${candidate.tmdbId}") == Taste.DISLIKE) return@mapNotNull null
+            if (profile.isExcluded("tmdb:${candidate.tmdbId}", candidate.imdbId)) return@mapNotNull null
             MetaItem(
                 id = id,
                 type = stremioType,
@@ -286,7 +319,7 @@ class SimilarTitlesEngine @Inject constructor(
         candidate: Candidate,
         sourceGenres: Set<Int>,
         sourceRating: Double?,
-        lovedGenres: Map<Int, Int>
+        lovedGenres: Map<Int, Double>
     ): Double {
         val result = candidate.result ?: return 0.0
         val genres = result.genreIds.orEmpty().toSet()
@@ -294,7 +327,7 @@ class SimilarTitlesEngine @Inject constructor(
         else genres.intersect(sourceGenres).size.toDouble() / genres.union(sourceGenres).size
         val ratingFit = if (sourceRating == null || result.voteAverage == null) 0.5
         else (1.0 - abs(result.voteAverage - sourceRating) / 4.0).coerceIn(0.0, 1.0)
-        val taste = genres.sumOf { lovedGenres[it] ?: 0 }.toDouble().coerceIn(-6.0, 9.0)
+        val taste = genres.sumOf { lovedGenres[it] ?: 0.0 }.coerceIn(-6.0, 9.0)
         val quality = ((result.voteAverage ?: 5.0) - 5.0) / 5.0
         return candidate.votes * 1.5 + overlap * 3.0 + ratingFit * 2.0 + taste * 0.4 + quality
     }
@@ -314,5 +347,6 @@ class SimilarTitlesEngine @Inject constructor(
         const val MIN_ROW = 6
         const val MAX_ROW = 20
         const val MIN_VOTES = 25
+        const val GENRE_LOOKUPS = 10
     }
 }

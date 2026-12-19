@@ -619,13 +619,57 @@ class StremioAuthService @Inject constructor() {
         }
     }
 
-    /** Pushes local library item changes up to the account. */
-    suspend fun datastorePut(authKey: String, changes: List<StremioLibraryItem>) = withContext(Dispatchers.IO) {
-        if (changes.isEmpty()) return@withContext
+    /**
+     * Raw JSON of library items by id, exactly as the account stores them, so a push can
+     * merge into them and keep fields this app's model doesn't know about.
+     */
+    suspend fun datastoreGetRaw(authKey: String, ids: List<String>): List<JsonObject> = withContext(Dispatchers.IO) {
+        if (ids.isEmpty()) return@withContext emptyList()
         try {
             val json = postJson(
+                DATASTORE_GET_ENDPOINT,
+                gson.toJson(mapOf("authKey" to authKey, "collection" to LIBRARY_COLLECTION, "ids" to ids, "all" to false))
+            )
+            throwIfApiError(json, "Could not read Stremio library items")
+            json.getAsJsonArray("result")?.mapNotNull { it as? JsonObject }.orEmpty()
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (e: StremioAuthError) {
+            throw e
+        } catch (e: Exception) {
+            throw StremioAuthError.NetworkError(e.message ?: "Network error", e)
+        }
+    }
+
+    /**
+     * Pushes local library item changes up to the account. Where [rawBase] holds the account's
+     * current JSON for an id, the change is overlaid on it (read-modify-write) so unknown
+     * fields survive; nested `state` is merged key by key.
+     */
+    suspend fun datastorePut(
+        authKey: String,
+        changes: List<StremioLibraryItem>,
+        rawBase: Map<String, JsonObject> = emptyMap()
+    ) = withContext(Dispatchers.IO) {
+        if (changes.isEmpty()) return@withContext
+        try {
+            val payload = changes.map { change ->
+                val base = rawBase[change.id] ?: return@map gson.toJsonTree(change)
+                val merged = base.deepCopy()
+                val overlay = gson.toJsonTree(change).asJsonObject
+                for ((key, value) in overlay.entrySet()) {
+                    val existing = merged.get(key)
+                    if (key == "state" && value.isJsonObject && existing != null && existing.isJsonObject) {
+                        for ((k, v) in value.asJsonObject.entrySet()) existing.asJsonObject.add(k, v)
+                    } else {
+                        merged.add(key, value)
+                    }
+                }
+                merged
+            }
+            val json = postJson(
                 DATASTORE_PUT_ENDPOINT,
-                gson.toJson(mapOf("authKey" to authKey, "collection" to LIBRARY_COLLECTION, "changes" to changes))
+                gson.toJson(mapOf("authKey" to authKey, "collection" to LIBRARY_COLLECTION, "changes" to payload))
             )
             throwIfApiError(json, "Could not update Stremio library")
         } catch (cancelled: CancellationException) {

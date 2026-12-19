@@ -1,5 +1,6 @@
 package com.hereliesaz.illumera.ui.morelikethis
 
+import com.hereliesaz.illumera.data.taste.hidesId
 import com.hereliesaz.illumera.data.taste.dislikes
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -90,10 +91,13 @@ fun MoreLikeThisScreen(
                 }
                 is MoreLikeThisState.Ready -> {
                     val firstCard = remember { FocusRequester() }
-                    val tastes by hiltViewModel<com.hereliesaz.illumera.ui.components.MediaActionsViewModel>()
-                        .tastes.collectAsStateWithLifecycle()
-                    val shown = remember(current.items, tastes) {
-                        current.items.filterNot { tastes.dislikes("tmdb:${it.tmdbId}") }
+                    val actions = hiltViewModel<com.hereliesaz.illumera.ui.components.MediaActionsViewModel>()
+                    val tastes by actions.tastes.collectAsStateWithLifecycle()
+                    val hidden by actions.hiddenIds.collectAsStateWithLifecycle()
+                    val shown = remember(current.items, tastes, hidden) {
+                        current.items.filterNot {
+                            tastes.dislikes("tmdb:${it.tmdbId}") || hidden.hidesId("tmdb:${it.tmdbId}")
+                        }
                     }
                     LazyVerticalGrid(
                         columns = GridCells.Adaptive(minSize = 128.dp),

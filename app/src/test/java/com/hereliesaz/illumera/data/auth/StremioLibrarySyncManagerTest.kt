@@ -191,12 +191,74 @@ class StremioLibrarySyncManagerTest {
         coVerify(exactly = 2) { authService.datastoreMeta("auth-1") }
     }
 
+    @Test
+    fun removedAndTempRemoteItemNeverDeletesWatchHistory() = runTest {
+        val time = "2026-10-29T10:00:00Z"
+        val mtime = java.time.Instant.parse(time).toEpochMilli()
+        coEvery { authService.datastoreMeta("auth-1") } returns mapOf("tt0000003" to mtime)
+        coEvery { authService.datastoreGet("auth-1", any()) } returns listOf(
+            StremioLibraryItem(
+                id = "tt0000003", name = "Dropped", type = "movie", removed = true, temp = true,
+                mtime = time, state = StremioLibraryItemState()
+            )
+        )
+        coEvery { dao.getWatchlistItem(1, "tt0000003") } returns null
+        val manager = newManager()
+        assertTrue(manager.syncLibrary().isSuccess)
+        coVerify(exactly = 0) { dao.deleteHistoryItem(any()) }
+        coVerify(exactly = 0) { dao.deleteSeriesHistory(any()) }
+    }
+
+    @Test
+    fun remoteWatchedUpgradesNewerLocalRowButNeverDowngrades() = runTest {
+        val local = com.hereliesaz.illumera.data.model.WatchHistoryEntity(
+            id = "tt0000004", title = "Local", poster = null, position = 60_000L, duration = 300_000L,
+            lastWatched = 1_900_000_000_000L, type = "movie", watched = false
+        )
+        coEvery { dao.getAllWatchHistoryOnce() } returns listOf(local)
+        coEvery { dao.getHistoryItem("tt0000004") } returns local
+        val time = "2026-10-29T10:00:00Z"
+        coEvery { authService.datastoreMeta("auth-1") } returns
+            mapOf("tt0000004" to java.time.Instant.parse(time).toEpochMilli())
+        val remote = StremioLibraryItem(
+            id = "tt0000004", name = "Local", type = "movie", mtime = time,
+            state = StremioLibraryItemState(timesWatched = 2, flaggedWatched = 1)
+        )
+        coEvery { authService.datastoreGetRaw("auth-1", any()) } returns
+            listOf(com.google.gson.Gson().toJsonTree(remote).asJsonObject)
+        // Local mtime is newer, so it is pushed; remote's watched mark must still reach local.
+        val manager = newManager()
+        assertTrue(manager.syncLibrary().isSuccess)
+        coVerify(exactly = 1) { dao.upsertHistory(match { it.id == "tt0000004" && it.watched && it.position == 60_000L }) }
+    }
+
+    @Test
+    fun pushKeepsRemoteWatchCountsAndNeverZeroesThem() = runTest {
+        val local = com.hereliesaz.illumera.data.model.WatchHistoryEntity(
+            id = "tt0000005", title = "Film", poster = null, position = 10_000L, duration = 300_000L,
+            lastWatched = 1_900_000_000_000L, type = "movie", watched = false
+        )
+        coEvery { dao.getAllWatchHistoryOnce() } returns listOf(local)
+        coEvery { authService.datastoreMeta("auth-1") } returns mapOf("tt0000005" to 1_000L)
+        val rawRemote = com.google.gson.JsonObject().apply {
+            addProperty("_id", "tt0000005")
+            addProperty("mystery", "keep-me")
+        }
+        coEvery { authService.datastoreGetRaw("auth-1", any()) } returns listOf(rawRemote)
+        val manager = newManager()
+        assertTrue(manager.syncLibrary().isSuccess)
+        coVerify(exactly = 1) {
+            authService.datastorePut("auth-1", any(), match { it["tt0000005"] === rawRemote })
+        }
+    }
+
     private fun newManager() = StremioLibrarySyncManager(
         context = context,
         stremioAuthManager = authManager,
         stremioAuthService = authService,
         dao = dao,
-        profileConfigurationManager = profileManager
+        profileConfigurationManager = profileManager,
+        signalStore = io.mockk.mockk(relaxed = true)
     )
 
     companion object {

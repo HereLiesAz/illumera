@@ -112,7 +112,7 @@ class PlaybackSessionActionsTest {
         every { AppErrors.e(any(), any(), any()) } just runs
         coEvery { subtitleRepository.getSubtitles(any(), any(), any(), any(), any(), any(), any()) } returns emptyList()
         coEvery { subtitleRepository.getSubtitlesForStream(any(), any(), any(), any()) } returns emptyList()
-        every { sourceSelectionStore.findPreferredStream(any(), any()) } returns null
+        every { sourceSelectionStore.findPreferredStream(any(), any(), any()) } returns null
         every { debridManager.canRouteTorrents() } returns false
         coEvery { addonRepository.getStreams(any(), any(), any(), any(), any(), any()) } returns emptyList()
     }
@@ -166,7 +166,7 @@ class PlaybackSessionActionsTest {
             behaviorHints = StreamBehaviorHints(bingeGroup = "g1")
         )
         nextStreams(other, binge)
-        every { sourceSelectionStore.findPreferredStream(nextId, any()) } returns other
+        every { sourceSelectionStore.findPreferredStream(nextId, any(), any()) } returns other
         val vm = session()
 
         vm.autoplayNextEpisode(nextEpisode, null, autoplayProfile)
@@ -185,7 +185,7 @@ class PlaybackSessionActionsTest {
         val first = Stream(name = "First", url = "https://cdn/first.mkv")
         val remembered = Stream(name = "Remembered", url = "https://cdn/remembered.mkv")
         nextStreams(first, remembered)
-        every { sourceSelectionStore.findPreferredStream(nextId, any()) } returns remembered
+        every { sourceSelectionStore.findPreferredStream(nextId, any(), any()) } returns remembered
         val vm = session()
 
         vm.autoplayNextEpisode(nextEpisode, null, autoplayProfile)
@@ -199,7 +199,7 @@ class PlaybackSessionActionsTest {
         val first = Stream(name = "First", url = "https://cdn/first.mkv")
         val remembered = Stream(name = "Remembered", url = "https://cdn/remembered.mkv")
         nextStreams(first, remembered)
-        every { sourceSelectionStore.findPreferredStream(nextId, any()) } returns remembered
+        every { sourceSelectionStore.findPreferredStream(nextId, any(), any()) } returns remembered
         val vm = session()
 
         vm.autoplayNextEpisode(nextEpisode, null, autoplayProfile.copy(rememberSourceSelection = false))
@@ -260,6 +260,9 @@ class PlaybackSessionActionsTest {
 
         vm.autoplayNextEpisode(nextEpisode, null, autoplayProfile)
         runCurrent()
+        // An empty answer is retried once before the empty list is shown.
+        advanceTimeBy(AUTOPLAY_EMPTY_RETRY_MS + 1)
+        runCurrent()
 
         val pending = vm.pendingEpisodeSwitch!!
         assertEquals(emptyList<Stream>(), pending.streams)
@@ -304,7 +307,7 @@ class PlaybackSessionActionsTest {
     }
 
     @Test
-    fun `an opened episode that draws no frame in 60s falls back to the source list`() = runTest(dispatcher) {
+    fun `an opened episode that draws no frame in 20s falls back to the source list`() = runTest(dispatcher) {
         val a = Stream(name = "A", url = "https://cdn/a.mkv", addonDisplayName = "Addon")
         nextStreams(a)
         val vm = session()
@@ -313,11 +316,11 @@ class PlaybackSessionActionsTest {
         runCurrent()
         assertEquals(nextId, vm.awaitingFirstFrameId)
 
-        advanceTimeBy(AUTOPLAY_FIRST_FRAME_MS + 1)
+        advanceTimeBy(AUTOPLAY_FIRST_FRAME_DIRECT_MS + 1)
         runCurrent()
 
         verify {
-            AppErrors.e("Autoplay", match { it.contains("drew no frame in 60s") && it.contains("direct link from Addon") }, null)
+            AppErrors.e("Autoplay", match { it.contains("drew no frame in 20s") && it.contains("direct link from Addon") }, null)
         }
         assertNull(vm.awaitingFirstFrameId)
         assertEquals(listOf(a), vm.pendingEpisodeSwitch!!.streams)
@@ -334,7 +337,7 @@ class PlaybackSessionActionsTest {
         runCurrent()
         assertEquals(first, vm.currentStream)
 
-        advanceTimeBy(AUTOPLAY_FIRST_FRAME_MS + 1)
+        advanceTimeBy(AUTOPLAY_FIRST_FRAME_DIRECT_MS + 1)
         runCurrent()
 
         assertEquals(second, vm.currentStream)
@@ -343,7 +346,7 @@ class PlaybackSessionActionsTest {
         assertNull(vm.pendingEpisodeSwitch)
 
         vm.onFirstFrame()
-        advanceTimeBy(AUTOPLAY_FIRST_FRAME_MS + 1)
+        advanceTimeBy(AUTOPLAY_FIRST_FRAME_DIRECT_MS + 1)
         runCurrent()
         assertNull(vm.pendingEpisodeSwitch)
     }
@@ -358,12 +361,12 @@ class PlaybackSessionActionsTest {
 
         vm.autoplayNextEpisode(nextEpisode, null, autoplayProfile)
         runCurrent()
-        advanceTimeBy(AUTOPLAY_FIRST_FRAME_MS + 1)
+        advanceTimeBy(AUTOPLAY_FIRST_FRAME_DIRECT_MS + 1)
         runCurrent()
         assertEquals(second, vm.currentStream)
         assertNull(vm.pendingEpisodeSwitch)
 
-        advanceTimeBy(AUTOPLAY_FIRST_FRAME_MS + 1)
+        advanceTimeBy(AUTOPLAY_FIRST_FRAME_DIRECT_MS + 1)
         runCurrent()
         assertNull(vm.awaitingFirstFrameId)
         assertEquals(listOf(first, duplicate, second), vm.pendingEpisodeSwitch!!.streams)
@@ -382,7 +385,7 @@ class PlaybackSessionActionsTest {
 
         vm.autoplayNextEpisode(nextEpisode, null, autoplayProfile)
         runCurrent()
-        advanceTimeBy(AUTOPLAY_FIRST_FRAME_MS + 1)
+        advanceTimeBy(AUTOPLAY_FIRST_FRAME_DIRECT_MS + 1)
         runCurrent()
 
         assertEquals(second, vm.currentStream)
@@ -414,7 +417,7 @@ class PlaybackSessionActionsTest {
         val broken = Stream(name = "Broken", url = "   ")
         val playable = Stream(name = "Playable", url = "https://cdn/working.mkv")
         nextStreams(broken, playable)
-        every { sourceSelectionStore.findPreferredStream(nextId, any()) } returns broken
+        every { sourceSelectionStore.findPreferredStream(nextId, any(), any()) } returns broken
         val vm = session()
 
         vm.autoplayNextEpisode(nextEpisode, null, autoplayProfile)
@@ -467,7 +470,7 @@ class PlaybackSessionActionsTest {
         val generation = vm.episodeSwitchGeneration
         vm.selectEpisode(MetaVideo(title = "Five", season = 1, episode = 5), null, manualProfile)
         assertEquals(generation + 1, vm.episodeSwitchGeneration)
-        advanceTimeBy(AUTOPLAY_FIRST_FRAME_MS + 1)
+        advanceTimeBy(AUTOPLAY_FIRST_FRAME_DIRECT_MS + 1)
         runCurrent()
 
         verify(exactly = 0) { AppErrors.e(any(), any(), any()) }

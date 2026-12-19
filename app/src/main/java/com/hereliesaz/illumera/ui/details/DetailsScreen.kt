@@ -1,5 +1,6 @@
 package com.hereliesaz.illumera.ui.details
 
+import com.hereliesaz.illumera.data.taste.hidesId
 import com.hereliesaz.illumera.data.taste.dislikes
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.core.Spring
@@ -11,6 +12,8 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
+import com.hereliesaz.illumera.ui.components.toActionTarget
 import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.horizontalScroll
@@ -51,6 +54,8 @@ import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.BookmarkBorder
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.LibraryAdd
+import androidx.compose.material.icons.filled.LibraryAddCheck
 import androidx.compose.material.icons.automirrored.filled.List
 import androidx.compose.material.icons.filled.SwapHoriz
 import androidx.compose.material.icons.filled.VideoLibrary
@@ -67,6 +72,8 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import com.hereliesaz.illumera.ui.components.shimmer
+import com.hereliesaz.illumera.ui.util.longPressClick
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.focus.FocusDirection
@@ -399,6 +406,8 @@ fun DetailsScreen(
             CompositionLocalProvider(LocalBringIntoViewSpec provides verticalPivot) {
             // "Don't like" keeps a title out of this page's TMDB rows.
             val dislikeTastes by tasteActions.tastes.collectAsStateWithLifecycle()
+            // Titles removed with the card menu's Remove stay out of these rows too.
+            val hiddenTitleIds by tasteActions.hiddenIds.collectAsStateWithLifecycle()
             LazyColumn(
                 state = listState,
                 modifier = Modifier.fillMaxSize(),
@@ -776,6 +785,16 @@ fun DetailsScreen(
                             focusMemory = focusMemory,
                             actions = tasteActions
                         )
+                        DetailsTraktButtons(
+                            target = com.hereliesaz.illumera.ui.components.MediaActionTarget(
+                                id = state.resolvedId ?: state.meta?.id ?: streamId,
+                                type = type,
+                                title = state.meta?.name.orEmpty(),
+                                poster = state.meta?.poster
+                            ),
+                            focusMemory = focusMemory,
+                            actions = tasteActions
+                        )
 
                         if (resumePlaybackId != null) {
                             ExpandableIconButton(
@@ -899,6 +918,16 @@ fun DetailsScreen(
                             focusMemory = focusMemory,
                             actions = tasteActions
                         )
+                        DetailsTraktButtons(
+                            target = com.hereliesaz.illumera.ui.components.MediaActionTarget(
+                                id = state.resolvedId ?: state.meta?.id ?: streamId,
+                                type = type,
+                                title = state.meta?.name.orEmpty(),
+                                poster = state.meta?.poster
+                            ),
+                            focusMemory = focusMemory,
+                            actions = tasteActions
+                        )
 
                         if (resumePlaybackId != null) {
                             ExpandableIconButton(
@@ -933,8 +962,11 @@ fun DetailsScreen(
                 val companies = enrichment.productionCompanies.orEmpty()
                 val networks = enrichment.networks.orEmpty()
                 val tmdbRecommendations = state.tmdbRecommendations
-                    .filterNot { dislikeTastes.dislikes("tmdb:${it.tmdbId}") }
+                    .filterNot {
+                        "tmdb:${it.tmdbId}".let { id -> dislikeTastes.dislikes(id) || hiddenTitleIds.hidesId(id) }
+                    }
                 val tmdbCollection = state.tmdbCollection
+                    .filterNot { hiddenTitleIds.hidesId("tmdb:${it.tmdbId}") }
 
                 val leadingCrew = directorMembers + writerMembers
                 // Modifier applied to the first TMDB section so Up always returns to the Play button
@@ -1498,10 +1530,9 @@ private fun CastCard(member: TmdbCastInfo, accentColor: Color, textColor: Color,
                     )
             ) {
                 if (member.photo != null) {
-                    AsyncImage(
+                    com.hereliesaz.illumera.ui.components.ArtImage(
                         model = member.photo,
                         contentDescription = member.name,
-                        contentScale = ContentScale.Crop,
                         modifier = Modifier.fillMaxSize().clip(CircleShape)
                     )
                 }
@@ -1673,12 +1704,14 @@ private fun RecommendationRow(
 }
 
 @Composable
+@OptIn(ExperimentalFoundationApi::class)
 private fun RecommendationCard(item: TmdbMetaPreview, accentColor: Color, modifier: Modifier = Modifier, onClick: () -> Unit = {}) {
     val roundCorners = LocalRoundCorners.current
     val interactionSource = remember { MutableInteractionSource() }
     val isFocused by interactionSource.collectIsFocusedAsState()
     val cardShape = if (roundCorners) RoundedCornerShape(if (isFocused) 16.dp else 12.dp) else RectangleShape
     val scale by animateFloatAsState(if (isFocused) 1.05f else 1f, label = "recScale")
+    var menuExpanded by remember { mutableStateOf(false) }
 
     Box(
         modifier = modifier
@@ -1692,14 +1725,26 @@ private fun RecommendationCard(item: TmdbMetaPreview, accentColor: Color, modifi
                 color = if (isFocused) accentColor else Color.Transparent,
                 shape = cardShape
             )
-            .clickable(interactionSource = interactionSource, indication = null) { onClick() }
+            // Same hold-OK mechanism as LumeraCard: combinedClickable misses a held D-pad centre key.
+            .longPressClick(onClick = onClick, onLongClick = { menuExpanded = true })
             .focusable(interactionSource = interactionSource)
     ) {
+        // Composed only once the menu is first opened.
+        com.hereliesaz.illumera.ui.components.LazyMediaCardActionMenu(
+            target = remember(item) { item.toActionTarget() },
+            expanded = menuExpanded,
+            onDismissRequest = { menuExpanded = false }
+        )
         if (item.poster != null) {
+            // Shimmer on the shared clock until the art arrives (or fails); the image paints over it.
+            var artSettled by remember(item.poster) { mutableStateOf(false) }
+            if (!artSettled) Box(Modifier.fillMaxSize().clip(cardShape).shimmer())
             AsyncImage(
                 model = item.poster,
                 contentDescription = item.name,
                 contentScale = ContentScale.Crop,
+                onSuccess = { artSettled = true },
+                onError = { artSettled = true },
                 modifier = Modifier.fillMaxSize().clip(cardShape)
             )
         }
@@ -1760,6 +1805,55 @@ private fun playbackIdBelongsToSeries(seriesId: String, playbackId: String): Boo
     val episode = parts.last().toIntOrNull()
     if (season == null || episode == null) return playbackId == seriesId
     return parts.dropLast(2).joinToString(":") == seriesId
+}
+
+/**
+ * Trakt surfaces for this title, only while Trakt is connected and the title has a Trakt identity:
+ * the Library (collection) toggle and the viewer's own Trakt rating. The Love / Like / Don't like
+ * verdict beside it is that rating (10 / 8 / 2, see TraktSignalSyncer), so setting or clearing the
+ * verdict there is how a rating is set or removed. The state is re-read whenever the verdict changes.
+ */
+@Composable
+private fun DetailsTraktButtons(
+    target: com.hereliesaz.illumera.ui.components.MediaActionTarget,
+    focusMemory: FocusMemory,
+    actions: com.hereliesaz.illumera.ui.components.MediaActionsViewModel
+) {
+    val tastes by actions.tastes.collectAsStateWithLifecycle()
+    val taste = (tastes[target.id] ?: tastes[target.id.substringBefore(':')])?.taste
+    var traktState by remember(target.id) { mutableStateOf(com.hereliesaz.illumera.ui.components.TraktTitleState()) }
+    var reload by remember { androidx.compose.runtime.mutableIntStateOf(0) }
+    LaunchedEffect(target.id, taste, reload) {
+        traktState = try {
+            actions.traktTitleState(target)
+        } catch (cancelled: kotlinx.coroutines.CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            com.hereliesaz.illumera.ui.components.TraktTitleState()
+        }
+    }
+    if (!traktState.connected) return
+    val scope = rememberCoroutineScope()
+    ExpandableIconButton(
+        label = if (traktState.inCollection) "In Trakt library" else "Add to Trakt library",
+        icon = if (traktState.inCollection) Icons.Default.LibraryAddCheck else Icons.Default.LibraryAdd,
+        modifier = Modifier.restorableFocus("hero:trakt_library", focusMemory),
+        isActive = traktState.inCollection,
+        onClick = {
+            scope.launch {
+                actions.setTraktCollection(target, !traktState.inCollection)
+                reload++
+            }
+        }
+    )
+    traktState.rating?.let { rating ->
+        Text(
+            text = "Trakt \u2605 $rating/10",
+            color = Color.White.copy(alpha = 0.8f),
+            style = MaterialTheme.typography.labelLarge,
+            modifier = Modifier.padding(horizontal = 6.dp)
+        )
+    }
 }
 
 /** Love / Like / Don't like for this title; choosing the active verdict again clears it. */

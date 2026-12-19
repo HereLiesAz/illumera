@@ -64,6 +64,7 @@ import com.hereliesaz.illumera.ui.components.LumeraBackground
 import com.hereliesaz.illumera.ui.components.LumeraCard
 import com.hereliesaz.illumera.ui.home.ViewMoreCard
 import com.hereliesaz.illumera.ui.util.rememberIsTvDevice
+import com.hereliesaz.illumera.data.taste.withoutHidden
 import com.hereliesaz.illumera.ui.util.touchClick
 import kotlinx.coroutines.delay
 
@@ -86,7 +87,9 @@ fun SearchScreen(
     // ("view_more_movies" / "view_more_series") that opened the page above it.
     focusMemory: FocusMemory = rememberFocusMemory()
 ) {
-    val state by viewModel.state.collectAsStateWithLifecycle()
+    val rawState by viewModel.state.collectAsStateWithLifecycle()
+    val hiddenIds by viewModel.hiddenIds.collectAsStateWithLifecycle()
+    val state = remember(rawState, hiddenIds) { rawState.withoutHiddenTitles(hiddenIds) }
     val keyboardController = LocalSoftwareKeyboardController.current
 
     // Internal Requesters
@@ -694,3 +697,11 @@ private fun RecentSearchRow(
         }
     }
 }
+
+/** Search results without the titles the viewer removed with the card menu. */
+internal fun SearchViewModel.SearchState.withoutHiddenTitles(hidden: Set<String>): SearchViewModel.SearchState =
+    if (hidden.isEmpty()) this else copy(
+        results = results.withoutHidden(hidden) { it.id },
+        movies = movies.withoutHidden(hidden) { it.id },
+        series = series.withoutHidden(hidden) { it.id }
+    )

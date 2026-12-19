@@ -217,8 +217,13 @@ class StremioAuthManager @Inject constructor(
         refreshConnectionState()
     }
 
-    fun copyCredentialsBetweenProfiles(sourceProfileId: Int, targetProfileId: Int) {
-        val prefs = encryptedPrefs ?: return
+    /**
+     * Copies a profile's stored Stremio credentials to another profile. Returns false when
+     * secure storage is unavailable, so callers (profile fork) can report the failure
+     * instead of silently producing a signed-out copy.
+     */
+    fun copyCredentialsBetweenProfiles(sourceProfileId: Int, targetProfileId: Int): Boolean {
+        val prefs = encryptedPrefs ?: return false
         val authKey = prefs.getString(profileScopedAuthKey(sourceProfileId), null)
         val email = prefs.getString(profileScopedEmail(sourceProfileId), null)
         val avatar = prefs.getString(profileScopedAvatar(sourceProfileId), null)
@@ -237,6 +242,21 @@ class StremioAuthManager @Inject constructor(
                 remove(avatarProfileKey)
             }
         }.apply()
+        return true
+    }
+
+    /** True when [profileId] has a stored Stremio account (used by the fork dialog warning). */
+    fun hasCredentialsForProfile(profileId: Int): Boolean {
+        val prefs = encryptedPrefs ?: return false
+        return prefs.getString(profileScopedAuthKey(profileId), null) != null &&
+            prefs.getString(profileScopedEmail(profileId), null) != null
+    }
+
+    /** True when any profile-scoped entry still holds [authKey] (forked profiles share a key). */
+    private fun isAuthKeyHeldByAnyProfile(authKey: String): Boolean {
+        val prefs = encryptedPrefs ?: return false
+        val prefix = "${KEY_AUTH_KEY}_profile_"
+        return prefs.all.any { (key, value) -> key.startsWith(prefix) && value == authKey }
     }
 
     fun clearCredentialsForProfile(profileId: Int) {
@@ -460,7 +480,10 @@ class StremioAuthManager @Inject constructor(
 
         _connectionState.value = StremioConnectionState.Disconnected
 
-        if (authKey != null) {
+        // A forked profile shares its source's auth key; logging that key out server-side
+        // would silently sign every other holder out. Callers clear their own profile entry
+        // before disconnecting, so any remaining holder means the key is still in use.
+        if (authKey != null && !isAuthKeyHeldByAnyProfile(authKey)) {
             // Best-effort server-side invalidation. Uses the class-owned scope so this
             // coroutine is not an untracked orphan.
             managerScope.launch {

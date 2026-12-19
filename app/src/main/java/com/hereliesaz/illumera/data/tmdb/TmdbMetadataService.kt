@@ -20,10 +20,13 @@ import javax.inject.Singleton
 
 private const val TAG = "TmdbMetadataService"
 private const val SEASON_FETCH_CONCURRENCY = 4
+private const val RAW_WINDOW = 40
 
 @Singleton
 class TmdbMetadataService @Inject constructor(
-    private val tmdbApi: TmdbApiService
+    private val tmdbApi: TmdbApiService,
+    private val tasteProfiles: com.hereliesaz.illumera.data.recommend.TasteProfileProvider,
+    private val traktPublic: com.hereliesaz.illumera.data.trakt.TraktPublicRepository
 ) {
     private val apiKey get() = BuildConfig.TMDB_API_KEY
 
@@ -127,7 +130,18 @@ class TmdbMetadataService @Inject constructor(
             val description = details?.overview?.takeIf { it.isNotBlank() }
             val releaseInfo = details?.releaseDate ?: details?.firstAirDate
             val status = details?.status?.trim()?.takeIf { it.isNotBlank() }
-            val rating = details?.voteAverage
+            // One displayed rating: TMDB's average folded together with Trakt's public rating
+            // (works signed out). Never delays or fails the enrichment.
+            val traktRating = try {
+                kotlinx.coroutines.withTimeoutOrNull(2_500L) { traktPublic.ratingForTmdb(tmdbType, numericId) }
+            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                null
+            }
+            val rating = com.hereliesaz.illumera.data.trakt.MergedRating.merge(
+                details?.voteAverage, traktRating?.rating, traktRating?.votes
+            ) ?: details?.voteAverage
             val runtime = details?.runtime ?: details?.episodeRunTime?.firstOrNull()
             val localizedTitle = (details?.title ?: details?.name)?.takeIf { it.isNotBlank() }
 
@@ -308,11 +322,46 @@ class TmdbMetadataService @Inject constructor(
     /**
      * Fetch "More Like This" recommendations.
      */
+    /**
+     * Recommendations for a title, filtered and re-ranked for the viewer: hidden, dropped,
+     * removed, badly rated and disliked titles are left out, and genres they favor move up.
+     * (The cached list underneath is shared and unfiltered.)
+     */
     suspend fun fetchRecommendations(
         tmdbId: String,
         mediaType: String,
         language: String = "en",
         maxItems: Int = 12
+    ): List<TmdbMetaPreview> {
+        val raw = fetchRecommendationsRaw(tmdbId, mediaType, language, RAW_WINDOW)
+        val profile = tasteProfiles.current()
+        val genreWeights = com.hereliesaz.illumera.data.recommend.GenreIds.toIdWeights(profile.genreWeights())
+        // Trakt's related list (public, works signed out): titles both sources name rank higher,
+        // in Trakt's order. A failure or timeout just leaves the TMDB order.
+        val numericId = tmdbId.toIntOrNull()
+        val traktRank: Map<Int, Int> = if (numericId == null) emptyMap() else try {
+            kotlinx.coroutines.withTimeoutOrNull(2_500L) { traktPublic.relatedForTmdb(mediaType, numericId) }
+                .orEmpty().mapIndexedNotNull { i, t -> t.ids.tmdb?.let { it to i } }.toMap()
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            emptyMap()
+        }
+        return raw.withIndex()
+            .filterNot { (_, p) -> profile.isExcluded("tmdb:${p.tmdbId}") }
+            .sortedByDescending { (index, p) ->
+                p.genreIds.sumOf { genreWeights[it] ?: 0.0 }.coerceIn(-6.0, 9.0) * 0.4 - index * 0.15 +
+                    traktAgreementBonus(traktRank[p.tmdbId])
+            }
+            .map { it.value }
+            .take(maxItems)
+    }
+
+    private suspend fun fetchRecommendationsRaw(
+        tmdbId: String,
+        mediaType: String,
+        language: String,
+        maxItems: Int
     ): List<TmdbMetaPreview> = withContext(Dispatchers.IO) {
         val normalizedLanguage = normalizeTmdbLanguage(language)
         val tmdbType = if (mediaType == "tv" || mediaType == "series") "tv" else "movie"
@@ -368,7 +417,8 @@ class TmdbMetadataService @Inject constructor(
                     backdrop = buildImageUrl(rec.backdropPath, "w1280"),
                     description = rec.overview?.takeIf { it.isNotBlank() },
                     releaseInfo = rec.releaseDate?.take(4) ?: rec.firstAirDate?.take(4),
-                    rating = rec.voteAverage
+                    rating = rec.voteAverage,
+                    genreIds = rec.genreIds.orEmpty()
                 )
             }
 
@@ -814,3 +864,7 @@ class TmdbMetadataService @Inject constructor(
 }
 
 private data class Quadruple<A, B, C, D>(val first: A, val second: B, val third: C, val fourth: D)
+
+/** Score added to a recommendation that Trakt's related list also names (earlier in Trakt's list = more). */
+internal fun traktAgreementBonus(traktIndex: Int?): Double =
+    if (traktIndex == null) 0.0 else 2.0 + (20 - traktIndex).coerceIn(0, 20) * 0.05

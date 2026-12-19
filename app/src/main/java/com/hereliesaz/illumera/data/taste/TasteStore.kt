@@ -71,6 +71,33 @@ class TasteStore @Inject constructor(
         prefs.edit().putString(key(profileId), gson.toJson(updated.values.toList())).apply()
     }
 
+    /** One verdict to apply to every id a title is known by. */
+    data class Change(
+        val ids: Collection<String>,
+        val type: String,
+        val title: String,
+        val taste: Taste?,
+        val genres: List<String> = emptyList()
+    )
+
+    /**
+     * Applies many verdicts to [profileId] with a single write (Trakt rating pull). The profile
+     * need not be the active one.
+     */
+    fun setAll(profileId: Int, changes: List<Change>) {
+        if (changes.isEmpty()) return
+        val isActive = profileConfigurationManager.activeProfileId.value == profileId
+        val updated = (if (isActive) _entries.value else read(profileId)).toMutableMap()
+        changes.forEach { c ->
+            c.ids.filter { it.isNotBlank() }.distinct().forEach { id ->
+                if (c.taste == null) updated.remove(id)
+                else updated[id] = TasteEntry(id, c.type, c.title, c.taste, c.genres)
+            }
+        }
+        if (isActive) _entries.value = updated
+        prefs.edit().putString(key(profileId), gson.toJson(updated.values.toList())).apply()
+    }
+
     private fun read(profileId: Int): Map<String, TasteEntry> = runCatching {
         val json = prefs.getString(key(profileId), null) ?: return emptyMap()
         gson.fromJson<List<TasteEntry>>(json, listType).orEmpty().associateBy { it.id }
