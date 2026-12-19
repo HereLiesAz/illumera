@@ -258,4 +258,50 @@ class ProfileForkTest {
         assertFalse(context.getSharedPreferences("trakt_watchlist_pending", Context.MODE_PRIVATE).contains("3|tt1"))
         assertFalse(context.getSharedPreferences("profile_configuration_prefs", Context.MODE_PRIVATE).contains("baked_torrentio_v1_3"))
     }
+
+    private fun seedTraktState() {
+        context.getSharedPreferences("illumera_hidden_titles", Context.MODE_PRIVATE).edit()
+            .putString("p1_entries", """[{"key":"tt1","ids":["tt1"],"type":"movie","synced":true}]""").commit()
+        context.getSharedPreferences("illumera_trakt_signals", Context.MODE_PRIVATE).edit().putString(
+            "p1_signals",
+            """{"version":3,"titles":[{"ids":["tt1"],"type":"movie","rating":10,"ratedFromTrakt":true}],
+               "cursors":{"trakt_ratings_at":"2024-01-01T00:00:00.000Z","trakt_hidden_at":"x","other":"keep"}}"""
+        ).commit()
+    }
+
+    @Test
+    fun forkWithTasteButNotTraktDropsTraktProvenance() = runTest {
+        writeSourceSnapshot()
+        seedTraktState()
+
+        assertTrue(manager.forkProfile(1, "Copy", setOf(ForkCategory.TASTE)).isSuccess)
+
+        val entries = context.getSharedPreferences("illumera_hidden_titles", Context.MODE_PRIVATE).getString("p5_entries", null)!!
+        assertTrue("hide kept, provenance gone", entries.contains("\"tt1\"") && entries.contains("\"synced\":false"))
+        val blob = com.google.gson.JsonParser.parseString(
+            context.getSharedPreferences("illumera_trakt_signals", Context.MODE_PRIVATE).getString("p5_signals", null)!!
+        ).asJsonObject
+        val title = blob.getAsJsonArray("titles")[0].asJsonObject
+        assertEquals(10, title.get("rating").asInt)
+        assertFalse(title.get("ratedFromTrakt").asBoolean)
+        assertFalse(blob.getAsJsonObject("cursors").has("trakt_ratings_at"))
+        assertFalse(blob.getAsJsonObject("cursors").has("trakt_hidden_at"))
+        assertEquals("keep", blob.getAsJsonObject("cursors").get("other").asString)
+        // The source keeps its own.
+        assertTrue(context.getSharedPreferences("illumera_hidden_titles", Context.MODE_PRIVATE)
+            .getString("p1_entries", null)!!.contains("\"synced\":true"))
+    }
+
+    @Test
+    fun forkWithTasteAndTraktKeepsTraktProvenance() = runTest {
+        writeSourceSnapshot()
+        seedTraktState()
+
+        assertTrue(manager.forkProfile(1, "Copy", setOf(ForkCategory.TASTE, ForkCategory.TRAKT)).isSuccess)
+
+        assertTrue(context.getSharedPreferences("illumera_hidden_titles", Context.MODE_PRIVATE)
+            .getString("p5_entries", null)!!.contains("\"synced\":true"))
+        val signals = context.getSharedPreferences("illumera_trakt_signals", Context.MODE_PRIVATE).getString("p5_signals", null)!!
+        assertTrue(signals.contains("\"ratedFromTrakt\":true") && signals.contains("trakt_ratings_at"))
+    }
 }

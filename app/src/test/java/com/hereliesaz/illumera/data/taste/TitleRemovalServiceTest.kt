@@ -24,6 +24,7 @@ class TitleRemovalServiceTest {
     private val profiles = mockk<ProfileConfigurationManager>(relaxed = true)
     private val dismissals = mockk<ContinueWatchingDismissals>(relaxed = true)
     private val hidden = mockk<HiddenTitlesStore>(relaxed = true)
+    private val taste = mockk<TasteStore>(relaxed = true)
     private lateinit var service: TitleRemovalService
 
     @Before
@@ -31,7 +32,8 @@ class TitleRemovalServiceTest {
         coEvery { profiles.withActiveProfileRuntime<Any?>(any(), any()) } coAnswers {
             secondArg<suspend () -> Any?>().invoke()
         }
-        service = TitleRemovalService(dao, trakt, sources, tracks, profiles, dismissals, hidden)
+        coEvery { trakt.removeFromWatchlistLocal(any(), any(), any(), any()) } returns null
+        service = TitleRemovalService(dao, trakt, sources, tracks, profiles, dismissals, hidden, taste)
     }
 
     @Test
@@ -61,7 +63,7 @@ class TitleRemovalServiceTest {
 
         service.forget(1, "tt1", "series", traktAvailable = true)
 
-        coVerify { trakt.removeFromWatchlist(1, "tt1", "series", true) }
+        coVerify { trakt.removeFromWatchlistLocal(1, "tt1", "series", true) }
         coVerify { dao.deleteSeriesHistory("tt1:%") }
         coVerify { dao.deleteSeriesNextUp(1, "tt1") }
         verify { sources.clearSelectionsForPrefix("tt1") }
@@ -77,11 +79,34 @@ class TitleRemovalServiceTest {
 
         service.forget(1, "tt9", "movie", traktAvailable = false)
 
-        coVerify { trakt.removeFromWatchlist(1, "tt9", "movie", false) }
+        coVerify { trakt.removeFromWatchlistLocal(1, "tt9", "movie", false) }
         coVerify { dao.deleteHistoryItem("tt9") }
         verify { sources.clearSelection("tt9") }
         coVerify(exactly = 0) { trakt.pushMovieUnwatched(any()) }
         coVerify(exactly = 0) { trakt.deletePlaybackFromTrakt(any()) }
+    }
+
+    @Test
+    fun noTraktCallRunsWhileTheRuntimeLockIsHeld() = runTest {
+        var inLock = false
+        coEvery { profiles.withActiveProfileRuntime<Any?>(any(), any()) } coAnswers {
+            inLock = true
+            try { secondArg<suspend () -> Any?>().invoke() } finally { inLock = false }
+        }
+        val violations = mutableListOf<String>()
+        coEvery { trakt.deletePlaybackFromTrakt(any()) } answers { if (inLock) violations += "delete"; true }
+        coEvery { trakt.pushSeriesEpisodesWatched(any(), any(), any(), any()) } answers { if (inLock) violations += "push"; true }
+        coEvery { trakt.removeFromWatchlistLocal(any(), any(), any(), any()) } returns { if (inLock) violations += "watchlist" }
+        coEvery { dao.getSeriesEpisodeHistory("tt1:%") } returns listOf(
+            row("tt1:1:1", watched = true, scrobbled = true),
+        )
+
+        service.forget(1, "tt1", "series", traktAvailable = true)
+        service.removeFromContinueWatching(1, "tt1", "series", setOf("tt1"), traktAvailable = true)
+
+        coVerify { trakt.deletePlaybackFromTrakt("tt1:1:1") }
+        coVerify { trakt.pushSeriesEpisodesWatched("tt1", listOf(1 to 1), false, any()) }
+        assertEquals(emptyList<String>(), violations)
     }
 
     @Test

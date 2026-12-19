@@ -171,6 +171,19 @@ class HiddenTitlesStore internal constructor(
         }
     }
 
+    // Every local hide / un-hide / provenance change takes the next number, so a sync that began
+    // before it can tell the entry changed under it (see [beginSync], [applyRemote]).
+    private val changeSeq = java.util.concurrent.atomic.AtomicLong()
+    private val touched = java.util.concurrent.ConcurrentHashMap<String, Long>()
+
+    private fun touch(profileId: Int, ids: Collection<String>) {
+        val n = changeSeq.incrementAndGet()
+        ids.flatMap { titleAliases(baseTitleId(it)) }.forEach { touched["$profileId|$it"] = n }
+    }
+
+    /** Marks the start of an account sync: pass the result to [applyRemote] once the fetch is done. */
+    fun beginSync(): Long = changeSeq.get()
+
     /** Hides every id the title is known by, plus each id's canonical forms (see [titleAliases]). */
     fun hide(
         ids: Collection<String>,
@@ -180,6 +193,7 @@ class HiddenTitlesStore internal constructor(
         synced: Boolean = false
     ) {
         val profileId = activeProfileIds.value ?: return
+        touch(profileId, ids)
         edit(profileId) { it.withHidden(ids.filter { id -> id.isNotBlank() }, type, title, poster, synced) }
     }
 
@@ -189,6 +203,7 @@ class HiddenTitlesStore internal constructor(
     /** Un-hides the title under every alias of [ids]. The caller queues the account side. */
     fun unhide(ids: Collection<String>) {
         val profileId = activeProfileIds.value ?: return
+        touch(profileId, ids)
         edit(profileId) { it.withoutIds(ids) }
     }
 
@@ -202,6 +217,7 @@ class HiddenTitlesStore internal constructor(
     fun markSynced(ids: Collection<String>) {
         val profileId = activeProfileIds.value ?: return
         val aliases = ids.flatMap { titleAliases(baseTitleId(it)) }.toSet()
+        touch(profileId, ids)
         edit(profileId) { s ->
             s.copy(entries = s.entries.map { e ->
                 if (e.ids.flatMap(::titleAliases).any { it in aliases }) e.copy(synced = true) else e
@@ -209,9 +225,22 @@ class HiddenTitlesStore internal constructor(
         }
     }
 
-    /** Folds the account's hidden list into [profileId]'s hides (see [HiddenState.mergeRemote]). */
-    fun applyRemote(profileId: Int, remote: List<RemoteHidden>, pending: Set<String>, disliked: Set<String>, complete: Boolean) {
-        edit(profileId) { it.mergeRemote(remote, pending, disliked, complete) }
+    /**
+     * Folds the account's hidden list into [profileId]'s hides (see [HiddenState.mergeRemote]).
+     * [since] is [beginSync]'s value from before the list was fetched: titles hidden, un-hidden or
+     * marked synced after it count as pending, since the fetched list predates them.
+     */
+    fun applyRemote(
+        profileId: Int,
+        remote: List<RemoteHidden>,
+        pending: Set<String>,
+        disliked: Set<String>,
+        complete: Boolean,
+        since: Long = Long.MAX_VALUE
+    ) {
+        val prefix = "$profileId|"
+        val changedDuring = touched.filter { (k, n) -> n > since && k.startsWith(prefix) }.keys.map { it.removePrefix(prefix) }
+        edit(profileId) { it.mergeRemote(remote, pending + changedDuring, disliked, complete) }
     }
 
     /** The account disconnected: keep every hide, forget which ones the account knew about. */

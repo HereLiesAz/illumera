@@ -8,6 +8,7 @@ import com.hereliesaz.illumera.data.model.trakt.TraktSyncItem
 import com.hereliesaz.illumera.data.model.trakt.TraktSyncRequest
 import com.hereliesaz.illumera.data.recommend.TasteProfile
 import com.hereliesaz.illumera.data.recommend.TraktSignalStore
+import com.hereliesaz.illumera.data.recommend.aliasKey
 import com.hereliesaz.illumera.data.remote.TraktSyncApiService
 import com.hereliesaz.illumera.data.taste.HiddenTitlesStore
 import com.hereliesaz.illumera.data.taste.RemoteHidden
@@ -73,8 +74,12 @@ class TraktSignalSyncer @Inject constructor(
         val pending = outbox.pending(profileId).map { it.id }.toSet()
         val tasteChanges = mutableListOf<TasteStore.Change>()
         val knownTastes = tasteStore.entries.value
+        // Verdicts held before this pull touches anything: the gone-loop below must not erase the
+        // only record of a local-only verdict before it can be queued.
+        val localBefore = knownTastes.values.toList()
         val firstSync = store.snapshotFor(profileId).cursors[CUR_RATINGS] == null
         val seen = mutableSetOf<String>()
+        val seenTyped = mutableSetOf<String>()
         store.update(profileId) { e ->
             fun applyItem(item: TraktRatingItem, type: String) {
                 val rating = item.rating?.takeIf { it in 1..10 } ?: return
@@ -83,12 +88,14 @@ class TraktSignalSyncer @Inject constructor(
                 if (ids.isEmpty()) return
                 val title = item.movie?.title ?: item.show?.title ?: return
                 val genres = item.movie?.genres ?: item.show?.genres.orEmpty()
-                val previous = e.find(ids)
+                val previous = e.find(ids, type)
                 seen += ids
+                seenTyped += ids.map { aliasKey(it, type) }
                 if (ids.any { it in pending }) return // a queued local verdict stands
                 e.edit(ids, type, title) {
                     it.copy(
                         rating = rating,
+                        ratedFromTrakt = true,
                         ratedAt = parse(item.ratedAt) ?: it.ratedAt,
                         genres = genres.ifEmpty { it.genres }
                     )
@@ -106,17 +113,22 @@ class TraktSignalSyncer @Inject constructor(
             movies.forEach { applyItem(it, "movie") }
             shows.forEach { applyItem(it, "series") }
             // A rating removed on Trakt: drop it, and the verdict it had produced.
-            e.all.filter { it.rating != null && it.ids.none { id -> id in seen } && it.ids.none { id -> id in pending } }
+            // Only a rating that was once on Trakt can have been removed there; a local-only one
+            // (write-back off, or set before connecting) is kept and queued below.
+            e.all.filter {
+                it.rating != null && it.ratedFromTrakt &&
+                    it.ids.none { id -> aliasKey(id, it.type) in seenTyped } && it.ids.none { id -> id in pending }
+            }
                 .forEach { gone ->
                     val old = gone.rating?.let(TasteProfile::tasteFor)
-                    e.edit(gone.ids, gone.type, gone.title) { it.copy(rating = null, ratedAt = null) }
+                    e.edit(gone.ids, gone.type, gone.title) { it.copy(rating = null, ratedAt = null, ratedFromTrakt = false) }
                     if (old != null && gone.ids.any { knownTastes[it]?.taste == old }) {
                         tasteChanges += TasteStore.Change(gone.ids, gone.type, gone.title.orEmpty(), null)
                     }
                 }
         }
         tasteStore.setAll(profileId, tasteChanges)
-        if (firstSync) queueLocalVerdicts(profileId, knownTastes.values, seen, pending)
+        if (firstSync) queueLocalVerdicts(profileId, localBefore, seen, pending)
         return true
     }
 
@@ -146,6 +158,10 @@ class TraktSignalSyncer @Inject constructor(
     // ── Hidden items ──
 
     suspend fun syncHidden(profileId: Int): Boolean {
+        // Taken before the first request: a hide / un-hide that lands while the lists are in
+        // flight is newer than what comes back and must not be reverted by it.
+        val startedAt = hiddenTitles.beginSync()
+        val pendingBefore = pendingChanges.pendingHiddenIds(profileId)
         val bySection = linkedMapOf<String, List<Pair<TraktHiddenItem, String>>>()
         // The recommendations list also drives the app's own hides, so an unreadable or
         // truncated read must not look like "everything was un-hidden".
@@ -181,9 +197,10 @@ class TraktSignalSyncer @Inject constructor(
         hiddenTitles.applyRemote(
             profileId,
             remote,
-            pending = pendingChanges.pending(profileId, TraktPendingChangeStore.Kind.HIDDEN).map { it.id }.toSet(),
+            pending = pendingBefore + pendingChanges.pendingHiddenIds(profileId),
             disliked = tasteStore.entries.value.values.filter { it.taste == Taste.DISLIKE }.map { it.id }.toSet(),
-            complete = recommendationsComplete
+            complete = recommendationsComplete,
+            since = startedAt
         )
         return true
     }
@@ -243,7 +260,12 @@ class TraktSignalSyncer @Inject constructor(
         val rating = taste?.let(TasteProfile::ratingFor)
         store.update(profileId) { e ->
             e.edit(ids, type, title) {
-                it.copy(rating = rating, ratedAt = if (rating == null) null else System.currentTimeMillis())
+                it.copy(
+                    rating = rating,
+                    ratedAt = if (rating == null) null else System.currentTimeMillis(),
+                    // A removal is not a remote rating; a new rating is local until Trakt confirms it.
+                    ratedFromTrakt = if (rating == null) false else it.ratedFromTrakt
+                )
             }
         }
         if (!settings.isEnabled(profileId) || authManager.getAccessToken() == null) return
@@ -271,9 +293,19 @@ class TraktSignalSyncer @Inject constructor(
             val response = TraktRateLimiter.withRetry {
                 if (entry.rating == null) api.removeRatings(body) else api.addRatings(body)
             }
-            // A 4xx other than 429 won't improve by retrying; only transient failures stay queued.
-            if (response.isSuccessful || (response.code() in 400..499 && response.code() != 429)) {
+            // Only a permanent client error drops the entry. 401/403 (token expired or revoked),
+            // 408, 420/423 (account limits) and 429 can clear up, so the verdict stays queued.
+            if (response.isSuccessful || response.code() in PERMANENT_CLIENT_ERRORS) {
                 outbox.clear(profileId, entry.id)
+            }
+            if (response.isSuccessful && entry.rating != null) {
+                // Trakt now holds this rating, so a later disappearance from the list is a removal.
+                store.update(profileId) { e ->
+                    val ids = localIdsForEntry(entry.id)
+                    e.find(ids, entry.type)?.let { t ->
+                        if (t.rating == entry.rating) e.edit(t.ids, t.type, t.title) { it.copy(ratedFromTrakt = true) }
+                    }
+                }
             }
         } catch (cancelled: CancellationException) {
             throw cancelled
@@ -283,6 +315,8 @@ class TraktSignalSyncer @Inject constructor(
     }
 
     // ── Helpers ──
+
+    private fun localIdsForEntry(id: String): List<String> = listOf(id)
 
     private fun setCursor(profileId: Int, key: String, value: String) {
         store.update(profileId) { it.cursors[key] = value }
@@ -343,6 +377,9 @@ class TraktSignalSyncer @Inject constructor(
         private const val NONE = "none"
         private const val PAGE_SIZE = 100
         private const val MAX_HIDDEN_PAGES = 20
+
+        /** Client errors that retrying cannot fix; everything else (401, 403, 408, 420, 423, 429, 5xx) stays queued. */
+        private val PERMANENT_CLIENT_ERRORS = setOf(400, 404, 405, 409, 410, 412, 422)
         // 5,000 events; older plays still count through /sync/watched's `plays`.
         private const val MAX_HISTORY_PAGES = 50
 

@@ -69,11 +69,11 @@ class TraktIntegration @Inject constructor(
         val profile = profileConfigurationManager.getLastActiveProfileId() ?: return false
         if (traktIdsFor(id) == null) return false
         pendingChanges.mark(
-            profile, TraktPendingChangeStore.Kind.HIDDEN, id, type,
+            profile, TraktPendingChangeStore.Kind.HIDDEN_DISLIKE, id, type,
             if (hidden) TraktPendingChangeStore.Op.ADD else TraktPendingChangeStore.Op.REMOVE
         )
         val ok = sendHidden(id, type, hidden)
-        if (ok) pendingChanges.clear(profile, TraktPendingChangeStore.Kind.HIDDEN, id)
+        if (ok) pendingChanges.clear(profile, TraktPendingChangeStore.Kind.HIDDEN_DISLIKE, id)
         return ok
     }
 
@@ -109,7 +109,10 @@ class TraktIntegration @Inject constructor(
      * meanwhile. Returns false when nothing was recorded (no account / no Trakt-identifiable id);
      * the caller has already removed the local hide.
      */
-    suspend fun unhideTitle(ids: Collection<String>, type: String): Boolean {
+    suspend fun unhideTitle(ids: Collection<String>, type: String, disliked: Boolean = false): Boolean {
+        // A Don't-like title stays hidden on the account (its verdict put it there), exactly as
+        // the card menu leaves it when a Remove is undone.
+        if (disliked) return false
         if (traktAuthManager.getAccessToken() == null) return false
         val profile = profileConfigurationManager.getLastActiveProfileId() ?: return false
         val targets = ids.map(::baseTitleId)
@@ -128,7 +131,7 @@ class TraktIntegration @Inject constructor(
 
     /** Ids with an unconfirmed hidden change, so a Trakt-hidden import never undoes them. */
     fun pendingHiddenIds(profileId: Int): Set<String> =
-        pendingChanges.pending(profileId, TraktPendingChangeStore.Kind.HIDDEN).map { it.id }.toSet()
+        pendingChanges.pendingHiddenIds(profileId)
 
     /** Re-sends every unconfirmed collection / hidden change. Safe to call often. */
     suspend fun drainPending() {
@@ -140,7 +143,8 @@ class TraktIntegration @Inject constructor(
                 TraktPendingChangeStore.Kind.COLLECTION ->
                     if (add) traktSyncManager.pushAddToCollection(change.id, change.type)
                     else traktSyncManager.pushRemoveFromCollection(change.id, change.type)
-                TraktPendingChangeStore.Kind.HIDDEN -> sendHidden(change.id, change.type, add)
+                TraktPendingChangeStore.Kind.HIDDEN, TraktPendingChangeStore.Kind.HIDDEN_DISLIKE ->
+                    sendHidden(change.id, change.type, add)
                 TraktPendingChangeStore.Kind.PLAYBACK_DELETE -> traktSyncManager.retryPlaybackDelete(change.id)
             }
             if (ok) pendingChanges.clear(profile, change.kind, change.id)

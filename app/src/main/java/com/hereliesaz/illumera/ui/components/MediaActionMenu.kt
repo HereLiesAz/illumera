@@ -156,7 +156,8 @@ class MediaActionsViewModel @Inject constructor(
     suspend fun loadState(target: MediaActionTarget): MediaActionState = withContext(Dispatchers.IO) {
         val ownerProfileId = profileConfigurationManager.activeProfileId.value
             ?: return@withContext MediaActionState()
-        profileConfigurationManager.withActiveProfileRuntime(ownerProfileId) {
+        // Only DAO / local reads under the runtime lock; the collection check may fetch from Trakt.
+        val (resolved, local) = profileConfigurationManager.withActiveProfileRuntime(ownerProfileId) {
             val resolved = resolveTarget(target)
             val inWatchlist = dao.isInWatchlist(ownerProfileId, resolved.canonicalId)
             val watched = when (target.type) {
@@ -164,32 +165,32 @@ class MediaActionsViewModel @Inject constructor(
                 "series", "tv" -> seriesWatched(resolved.canonicalId, resolved.videos)
                 else -> dao.getHistoryItem(resolved.canonicalId)?.watched == true
             }
-            MediaActionState(
+            resolved to MediaActionState(
                 inWatchlist = inWatchlist,
                 watched = watched,
                 traktAvailable = resolved.traktAvailable,
-                inTraktCollection = resolved.traktAvailable &&
-                    traktSyncManager.isInTraktCollection(resolved.canonicalId),
                 taste = tasteStore.tasteOf(resolved.canonicalId, target.parentSeriesId, target.id)
             )
         }
+        local.copy(
+            inTraktCollection = resolved.traktAvailable &&
+                traktSyncManager.isInTraktCollection(resolved.canonicalId)
+        )
     }
 
     /** Trakt-backed state of [target] (not connected or no Trakt identity: [TraktTitleState] defaults). */
     suspend fun traktTitleState(target: MediaActionTarget): TraktTitleState = withContext(Dispatchers.IO) {
         val ownerProfileId = profileConfigurationManager.activeProfileId.value
             ?: return@withContext TraktTitleState()
-        profileConfigurationManager.withActiveProfileRuntime(ownerProfileId) {
-            val resolved = resolveTarget(target)
-            if (!resolved.traktAvailable || !traktSyncManager.isTraktConnected()) {
-                TraktTitleState()
-            } else {
-                TraktTitleState(
-                    connected = true,
-                    inCollection = traktSyncManager.isInTraktCollection(resolved.canonicalId),
-                    rating = traktSyncManager.traktRatingFor(resolved.canonicalId, target.id, target.parentSeriesId)
-                )
-            }
+        val resolved = profileConfigurationManager.withActiveProfileRuntime(ownerProfileId) { resolveTarget(target) }
+        if (!resolved.traktAvailable || !traktSyncManager.isTraktConnected()) {
+            TraktTitleState()
+        } else {
+            TraktTitleState(
+                connected = true,
+                inCollection = traktSyncManager.isInTraktCollection(resolved.canonicalId),
+                rating = traktSyncManager.traktRatingFor(resolved.canonicalId, target.id, target.parentSeriesId)
+            )
         }
     }
 
@@ -197,26 +198,47 @@ class MediaActionsViewModel @Inject constructor(
     suspend fun setTraktCollection(target: MediaActionTarget, inCollection: Boolean): Boolean =
         withContext(Dispatchers.IO) {
             val ownerProfileId = profileConfigurationManager.activeProfileId.value ?: return@withContext false
-            profileConfigurationManager.withActiveProfileRuntime(ownerProfileId) {
-                val resolved = resolveTarget(target)
-                resolved.traktAvailable &&
-                    traktIntegration.setInCollection(resolved.canonicalId, resolved.type, inCollection)
-            }
+            val resolved = profileConfigurationManager.withActiveProfileRuntime(ownerProfileId) { resolveTarget(target) }
+            resolved.traktAvailable &&
+                traktIntegration.setInCollection(resolved.canonicalId, resolved.type, inCollection)
         }
+
+    /**
+     * Runs [post] (the Trakt / wutch / Stremio half of an action) after the profile-runtime lock
+     * was released, so a slow or rate-limited network call never blocks every other runtime user.
+     * Skipped when the viewer switched profile meanwhile: the local change is already stored and
+     * the queues / next sync reconcile it, whereas the network layer would use the new profile's account.
+     */
+    private suspend fun runAfterRelease(ownerProfileId: Int, post: (suspend () -> Unit)?) {
+        if (post == null) return
+        if (profileConfigurationManager.getLastActiveProfileId() != ownerProfileId) return
+        post()
+    }
+
+    /** Marks [ids] scrobbled once Trakt confirmed their push (a brief re-entry of the runtime lock). */
+    private suspend fun markScrobbled(ownerProfileId: Int, ids: List<String>) {
+        profileConfigurationManager.withActiveProfileRuntime(ownerProfileId) {
+            ids.forEach { dao.markHistoryScrobbled(it) }
+        }
+    }
 
     fun toggleWatchlist(target: MediaActionTarget) {
         val ownerProfileId = profileConfigurationManager.activeProfileId.value ?: return
         viewModelScope.launch(Dispatchers.IO) {
-            profileConfigurationManager.withActiveProfileRuntime(ownerProfileId) {
+            val post: suspend () -> Unit = profileConfigurationManager.withActiveProfileRuntime(ownerProfileId) {
                 val resolved = resolveTarget(target)
                 if (dao.isInWatchlist(ownerProfileId, resolved.canonicalId)) {
-                    traktSyncManager.removeFromWatchlist(
+                    val push = traktSyncManager.removeFromWatchlistLocal(
                         ownerProfileId, resolved.canonicalId, resolved.type,
                         syncToTrakt = resolved.traktAvailable
                     )
-                    if (resolved.traktAvailable) {
-                        wutchManager.onWatchlistChanged(resolved.canonicalId, added = false)
+                    val afterRelease: suspend () -> Unit = {
+                        push?.invoke()
+                        if (resolved.traktAvailable) {
+                            wutchManager.onWatchlistChanged(resolved.canonicalId, added = false)
+                        }
                     }
+                    afterRelease
                 } else {
                     val entity = WatchlistEntity(
                         profileId = ownerProfileId,
@@ -226,12 +248,17 @@ class MediaActionsViewModel @Inject constructor(
                         poster = resolved.poster,
                         addedAt = System.currentTimeMillis()
                     )
-                    traktSyncManager.addToWatchlist(entity, syncToTrakt = resolved.traktAvailable)
-                    if (resolved.traktAvailable) {
-                        wutchManager.onWatchlistChanged(resolved.canonicalId, added = true)
+                    val push = traktSyncManager.addToWatchlistLocal(entity, syncToTrakt = resolved.traktAvailable)
+                    val afterRelease: suspend () -> Unit = {
+                        push?.invoke()
+                        if (resolved.traktAvailable) {
+                            wutchManager.onWatchlistChanged(resolved.canonicalId, added = true)
+                        }
                     }
+                    afterRelease
                 }
             }
+            runAfterRelease(ownerProfileId, post)
             stremioLibrarySyncManager.requestSync()
         }
     }
@@ -239,19 +266,20 @@ class MediaActionsViewModel @Inject constructor(
     fun toggleWatched(target: MediaActionTarget, currentlyWatched: Boolean) {
         val ownerProfileId = profileConfigurationManager.activeProfileId.value ?: return
         viewModelScope.launch(Dispatchers.IO) {
-            profileConfigurationManager.withActiveProfileRuntime(ownerProfileId) {
+            val post = profileConfigurationManager.withActiveProfileRuntime(ownerProfileId) {
                 val resolved = resolveTarget(target)
                 when (target.type) {
-                    "episode" -> toggleEpisodeWatched(target, resolved, currentlyWatched)
+                    "episode" -> toggleEpisodeWatched(target, resolved, currentlyWatched, ownerProfileId)
                     "series", "tv" -> toggleSeriesWatched(
                         target = target,
                         resolved = resolved,
                         currentlyWatched = currentlyWatched,
                         ownerProfileId = ownerProfileId
                     )
-                    else -> toggleMovieWatched(resolved, currentlyWatched)
+                    else -> toggleMovieWatched(resolved, currentlyWatched, ownerProfileId)
                 }
             }
+            runAfterRelease(ownerProfileId, post)
             stremioLibrarySyncManager.requestSync()
         }
     }
@@ -259,9 +287,9 @@ class MediaActionsViewModel @Inject constructor(
     fun toggleTraktLibrary(target: MediaActionTarget, currentlyInLibrary: Boolean) {
         val ownerProfileId = profileConfigurationManager.activeProfileId.value ?: return
         viewModelScope.launch(Dispatchers.IO) {
-            profileConfigurationManager.withActiveProfileRuntime(ownerProfileId) {
-                val resolved = resolveTarget(target)
-                if (!resolved.traktAvailable) return@withActiveProfileRuntime
+            val resolved = profileConfigurationManager.withActiveProfileRuntime(ownerProfileId) { resolveTarget(target) }
+            if (!resolved.traktAvailable) return@launch
+            runAfterRelease(ownerProfileId) {
                 traktIntegration.setInCollection(resolved.canonicalId, resolved.type, !currentlyInLibrary)
             }
         }
@@ -410,18 +438,20 @@ class MediaActionsViewModel @Inject constructor(
         )
     }
 
+    /** Local (DAO) half under the runtime lock; the returned action is the network half. */
     private suspend fun toggleMovieWatched(
         resolved: ResolvedMediaTarget,
-        currentlyWatched: Boolean
-    ) {
+        currentlyWatched: Boolean,
+        ownerProfileId: Int
+    ): (suspend () -> Unit)? {
         addonEvents.library(
             "movie", resolved.canonicalId,
             if (currentlyWatched) com.hereliesaz.illumera.data.repository.AddonEventDispatcher.LibraryAction.UNWATCHED else com.hereliesaz.illumera.data.repository.AddonEventDispatcher.LibraryAction.WATCHED
         )
         if (currentlyWatched) {
             dao.deleteHistoryItem(resolved.canonicalId)
-            if (resolved.traktAvailable) traktSyncManager.pushMovieUnwatched(resolved.canonicalId)
-            return
+            if (!resolved.traktAvailable) return null
+            return { traktSyncManager.pushMovieUnwatched(resolved.canonicalId); Unit }
         }
 
         val existing = dao.getHistoryItem(resolved.canonicalId)
@@ -438,9 +468,12 @@ class MediaActionsViewModel @Inject constructor(
                 scrobbled = existing?.scrobbled ?: false
             )
         )
-        if (resolved.traktAvailable) {
+        if (!resolved.traktAvailable) return null
+        return {
             // `scrobbled` only on a confirmed push; a failed one stays queued in the history outbox.
-            if (traktSyncManager.pushMovieWatched(resolved.canonicalId)) dao.markHistoryScrobbled(resolved.canonicalId)
+            if (traktSyncManager.pushMovieWatched(resolved.canonicalId)) {
+                markScrobbled(ownerProfileId, listOf(resolved.canonicalId))
+            }
             wutchManager.onMarkedWatched(resolved.canonicalId)
         }
     }
@@ -448,10 +481,11 @@ class MediaActionsViewModel @Inject constructor(
     private suspend fun toggleEpisodeWatched(
         target: MediaActionTarget,
         resolved: ResolvedMediaTarget,
-        currentlyWatched: Boolean
-    ) {
-        val season = target.season ?: return
-        val episode = target.episode ?: return
+        currentlyWatched: Boolean,
+        ownerProfileId: Int
+    ): (suspend () -> Unit)? {
+        val season = target.season ?: return null
+        val episode = target.episode ?: return null
         val playbackId = "${resolved.canonicalId}:$season:$episode"
         addonEvents.library(
             "series", resolved.canonicalId,
@@ -461,10 +495,8 @@ class MediaActionsViewModel @Inject constructor(
         if (currentlyWatched) {
             dao.deleteHistoryItem(playbackId)
             dao.getSeriesEpisodeHistory("$playbackId:%").forEach { dao.deleteHistoryItem(it.id) }
-            if (resolved.traktAvailable) {
-                traktSyncManager.pushEpisodeUnwatched(resolved.canonicalId, season, episode)
-            }
-            return
+            if (!resolved.traktAvailable) return null
+            return { traktSyncManager.pushEpisodeUnwatched(resolved.canonicalId, season, episode); Unit }
         }
 
         val existing = dao.getHistoryItem(playbackId)
@@ -481,9 +513,10 @@ class MediaActionsViewModel @Inject constructor(
                 scrobbled = existing?.scrobbled ?: false
             )
         )
-        if (resolved.traktAvailable) {
+        if (!resolved.traktAvailable) return null
+        return {
             if (traktSyncManager.pushEpisodeWatched(resolved.canonicalId, season, episode)) {
-                dao.markHistoryScrobbled(playbackId)
+                markScrobbled(ownerProfileId, listOf(playbackId))
             }
             wutchManager.onMarkedWatched(resolved.canonicalId, season, episode)
         }
@@ -494,7 +527,7 @@ class MediaActionsViewModel @Inject constructor(
         resolved: ResolvedMediaTarget,
         currentlyWatched: Boolean,
         ownerProfileId: Int
-    ) {
+    ): (suspend () -> Unit)? {
         val episodes = airedEpisodes(resolved.videos)
         if (episodes.isNotEmpty()) {
             addonEvents.library(
@@ -506,16 +539,17 @@ class MediaActionsViewModel @Inject constructor(
         if (currentlyWatched) {
             dao.deleteSeriesHistory("${resolved.canonicalId}:%")
             dao.deleteSeriesNextUp(ownerProfileId, resolved.canonicalId)
-            if (resolved.traktAvailable && episodes.isNotEmpty()) {
+            if (!resolved.traktAvailable || episodes.isEmpty()) return null
+            return {
                 traktSyncManager.pushSeriesEpisodesWatched(
                     resolved.canonicalId,
                     episodes.map { it.season to it.episode },
                     watched = false
                 )
+                Unit
             }
-            return
         }
-        if (episodes.isEmpty()) return
+        if (episodes.isEmpty()) return null
 
         val now = System.currentTimeMillis()
         val existing = dao.getSeriesEpisodeHistory("${resolved.canonicalId}:%")
@@ -556,7 +590,8 @@ class MediaActionsViewModel @Inject constructor(
                 updatedAt = now
             )
         )
-        if (resolved.traktAvailable) {
+        if (!resolved.traktAvailable) return null
+        return {
             val confirmed = traktSyncManager.pushSeriesEpisodesWatched(
                 resolved.canonicalId,
                 episodes.map { it.season to it.episode },
@@ -564,7 +599,7 @@ class MediaActionsViewModel @Inject constructor(
             )
             // `scrobbled` only on a confirmed push; otherwise the history outbox retries it.
             if (confirmed) {
-                episodes.forEach { dao.markHistoryScrobbled("${resolved.canonicalId}:${it.season}:${it.episode}") }
+                markScrobbled(ownerProfileId, episodes.map { "${resolved.canonicalId}:${it.season}:${it.episode}" })
             }
         }
     }

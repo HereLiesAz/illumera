@@ -312,6 +312,15 @@ class TraktSyncManager @Inject constructor(
      * pending entry (and deletes it). The network push runs after the lock is released.
      */
     suspend fun addToWatchlist(item: WatchlistEntity, syncToTrakt: Boolean = true) {
+        addToWatchlistLocal(item, syncToTrakt)?.invoke()
+    }
+
+    /**
+     * The local half of [addToWatchlist] (pending mark, DAO write, addon event). Returns the
+     * Trakt push to run once the caller has dropped any profile-runtime lock, or null when
+     * nothing needs sending.
+     */
+    suspend fun addToWatchlistLocal(item: WatchlistEntity, syncToTrakt: Boolean = true): (suspend () -> Unit)? {
         val push = withContext(Dispatchers.IO) {
             syncMutex.withLock {
                 val connected = syncToTrakt && traktAuthManager.getAccessToken() != null
@@ -323,14 +332,16 @@ class TraktSyncManager @Inject constructor(
             }
         }
         addonEvents.library(item.type, item.id, com.hereliesaz.illumera.data.repository.AddonEventDispatcher.LibraryAction.ADD)
-        if (!push) return
-        withContext(Dispatchers.IO) {
-            try {
-                if (pushToTrakt(listOf(item))) pendingStore.clear(item.profileId, item.id)
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (e: Exception) {
-                com.hereliesaz.illumera.crash.AppErrors.w(TAG, "Failed to push watchlist add to Trakt", e)
+        if (!push) return null
+        return {
+            withContext(Dispatchers.IO) {
+                try {
+                    if (pushToTrakt(listOf(item))) pendingStore.clear(item.profileId, item.id)
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (e: Exception) {
+                    com.hereliesaz.illumera.crash.AppErrors.w(TAG, "Failed to push watchlist add to Trakt", e)
+                }
             }
         }
     }
@@ -346,6 +357,16 @@ class TraktSyncManager @Inject constructor(
         type: String,
         syncToTrakt: Boolean = true
     ) {
+        removeFromWatchlistLocal(ownerProfileId, itemId, type, syncToTrakt)?.invoke()
+    }
+
+    /** The local half of [removeFromWatchlist]; see [addToWatchlistLocal]. */
+    suspend fun removeFromWatchlistLocal(
+        ownerProfileId: Int,
+        itemId: String,
+        type: String,
+        syncToTrakt: Boolean = true
+    ): (suspend () -> Unit)? {
         val push = withContext(Dispatchers.IO) {
             syncMutex.withLock {
                 val connected = syncToTrakt && traktAuthManager.getAccessToken() != null
@@ -357,14 +378,16 @@ class TraktSyncManager @Inject constructor(
             }
         }
         addonEvents.library(type, itemId, com.hereliesaz.illumera.data.repository.AddonEventDispatcher.LibraryAction.REMOVE)
-        if (!push) return
-        withContext(Dispatchers.IO) {
-            try {
-                if (removeFromTrakt(itemId, type)) pendingStore.clear(ownerProfileId, itemId)
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (e: Exception) {
-                com.hereliesaz.illumera.crash.AppErrors.w(TAG, "Failed to push watchlist remove to Trakt", e)
+        if (!push) return null
+        return {
+            withContext(Dispatchers.IO) {
+                try {
+                    if (removeFromTrakt(itemId, type)) pendingStore.clear(ownerProfileId, itemId)
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (e: Exception) {
+                    com.hereliesaz.illumera.crash.AppErrors.w(TAG, "Failed to push watchlist remove to Trakt", e)
+                }
             }
         }
     }
@@ -562,7 +585,7 @@ class TraktSyncManager @Inject constructor(
         val op = if (add) TraktHistoryOutbox.Op.ADD else TraktHistoryOutbox.Op.REMOVE
         val movies = ArrayList<TraktSyncItem>()
         val shows = LinkedHashMap<String, MutableMap<Int, MutableMap<Int, TraktSyncEpisode>>>()
-        val sendable = ArrayList<String>()
+        val sendable = ArrayList<Pair<String, Long>>()
         for ((id, at) in targets) {
             val parsed = parseHistoryId(id)
             val ids = traktIdsFor(parsed.titleId)
@@ -570,8 +593,8 @@ class TraktSyncManager @Inject constructor(
                 historyOutbox.clear(activeProfile, id)
                 continue
             }
-            sendable += id
-            historyOutbox.mark(activeProfile, id, op, at)
+            sendable += id to at
+            historyOutbox.markUnlessNewer(activeProfile, id, op, at)
             val watchedAt = if (add) java.time.Instant.ofEpochMilli(at).toString() else null
             if (parsed.season == null || parsed.episode == null) {
                 movies += TraktSyncItem(ids = ids, watchedAt = watchedAt)
@@ -601,7 +624,8 @@ class TraktSyncManager @Inject constructor(
             } else {
                 val notFound = response.body()?.notFound
                 val unmatched = !notFound?.movies.isNullOrEmpty() || !notFound?.shows.isNullOrEmpty()
-                sendable.forEach { historyOutbox.clear(activeProfile, it) }
+                // Compare-and-delete: a newer change queued while this was in flight must survive.
+                sendable.forEach { (id, at) -> historyOutbox.clearIfUnchanged(activeProfile, id, op, at) }
                 if (unmatched) Log.w(TAG, "Trakt history: some titles not_found; dropped from queue")
                 !unmatched
             }

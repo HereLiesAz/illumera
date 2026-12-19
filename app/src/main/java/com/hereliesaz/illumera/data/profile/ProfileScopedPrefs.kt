@@ -103,10 +103,49 @@ object ProfileScopedPrefs {
     }
 
     /** Copies every store belonging to [categories]; false if any write failed. */
-    fun copyCategories(context: Context, categories: Set<ForkCategory>, from: Int, to: Int): Boolean =
-        scopes.filter { it.category != null && it.category in categories }.all { scope ->
+    fun copyCategories(context: Context, categories: Set<ForkCategory>, from: Int, to: Int): Boolean {
+        val copied = scopes.filter { it.category != null && it.category in categories }.all { scope ->
             copy(context.getSharedPreferences(scope.prefsName, Context.MODE_PRIVATE), scope, from, to)
         }
+        // A fork that takes the taste data but not the Trakt connection must not claim the
+        // source account's provenance: it would otherwise treat "not on the new account" as
+        // "removed there" and skip the pulls the new account needs.
+        if (copied && ForkCategory.TASTE in categories && ForkCategory.TRAKT !in categories) {
+            return stripTraktProvenance(context, to)
+        }
+        return copied
+    }
+
+    /**
+     * Clears what ties [profileId]'s copied hidden entries and signals to a Trakt account:
+     * hidden "synced" flags, the Trakt pull cursors and each rating's "seen on Trakt" flag.
+     */
+    internal fun stripTraktProvenance(context: Context, profileId: Int): Boolean {
+        val hiddenPrefs = context.getSharedPreferences("illumera_hidden_titles", Context.MODE_PRIVATE)
+        val signalPrefs = context.getSharedPreferences("illumera_trakt_signals", Context.MODE_PRIVATE)
+        return try {
+            val editor1 = hiddenPrefs.edit()
+            hiddenPrefs.getString("p${profileId}_entries", null)?.let { json ->
+                val array = com.google.gson.JsonParser.parseString(json).asJsonArray
+                array.forEach { if (it.isJsonObject) it.asJsonObject.addProperty("synced", false) }
+                editor1.putString("p${profileId}_entries", array.toString())
+            }
+            val editor2 = signalPrefs.edit()
+            signalPrefs.getString("p${profileId}_signals", null)?.let { json ->
+                val blob = com.google.gson.JsonParser.parseString(json).asJsonObject
+                blob.getAsJsonArray("titles")?.forEach {
+                    if (it.isJsonObject) it.asJsonObject.addProperty("ratedFromTrakt", false)
+                }
+                blob.getAsJsonObject("cursors")?.let { cursors ->
+                    cursors.keySet().filter { k -> k.startsWith("trakt_") }.forEach(cursors::remove)
+                }
+                editor2.putString("p${profileId}_signals", blob.toString())
+            }
+            editor1.commit() && editor2.commit()
+        } catch (_: Exception) {
+            false
+        }
+    }
 
     /** Erases [profileId]'s entries from every scoped store (profile delete / fork cleanup). */
     fun clearAll(context: Context, profileId: Int) {

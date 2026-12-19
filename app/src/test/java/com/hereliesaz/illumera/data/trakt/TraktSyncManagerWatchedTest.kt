@@ -121,4 +121,35 @@ class TraktSyncManagerWatchedTest {
         manager.pushMovieUnwatched("tt1")
         assertEquals(TraktHistoryOutbox.Op.REMOVE, outbox.pending(1).single().op)
     }
+
+    @Test
+    fun anInFlightAddResponseDoesNotWipeANewerQueuedRemove() = runTest {
+        coEvery { api.addToHistory(any()) } coAnswers {
+            // While the ADD is on the wire the viewer marks the movie unwatched (queued).
+            outbox.mark(1, "tt1", TraktHistoryOutbox.Op.REMOVE, atMs = 2_000_000_000_000L)
+            ok()
+        }
+        manager.pushMovieWatched("tt1", 1_700_000_000_000L)
+
+        val pending = outbox.pending(1).single()
+        assertEquals(TraktHistoryOutbox.Op.REMOVE, pending.op)
+        assertEquals(2_000_000_000_000L, pending.atMs)
+    }
+
+    @Test
+    fun outboxClearIfUnchangedMatchesOpAndTimestamp() {
+        outbox.mark(1, "tt1", TraktHistoryOutbox.Op.ADD, 10L)
+        outbox.clearIfUnchanged(1, "tt1", TraktHistoryOutbox.Op.REMOVE, 10L)
+        outbox.clearIfUnchanged(1, "tt1", TraktHistoryOutbox.Op.ADD, 9L)
+        assertEquals(1, outbox.pending(1).size)
+        outbox.clearIfUnchanged(1, "tt1", TraktHistoryOutbox.Op.ADD, 10L)
+        assertTrue(outbox.pending(1).isEmpty())
+    }
+
+    @Test
+    fun requeueingAnOlderSendKeepsTheNewerQueuedChange() {
+        outbox.mark(1, "tt1", TraktHistoryOutbox.Op.REMOVE, 50L)
+        outbox.markUnlessNewer(1, "tt1", TraktHistoryOutbox.Op.ADD, 10L)
+        assertEquals(TraktHistoryOutbox.Op.REMOVE, outbox.pending(1).single().op)
+    }
 }

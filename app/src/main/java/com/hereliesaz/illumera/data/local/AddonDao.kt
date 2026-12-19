@@ -564,11 +564,7 @@ interface AddonDao {
                         tombstones[id]?.let { deletedAt -> s.lastWatched > deletedAt } ?: true
                     }
                     snap == null -> db
-                    // Watched is monotonic: whichever side is newer wins the progress, but
-                    // a watched flag on either side is kept.
-                    snap.lastWatched >= db.lastWatched ->
-                        if (db.watched && !snap.watched) snap.copy(watched = true) else snap
-                    else -> if (snap.watched && !db.watched) db.copy(watched = true) else db
+                    else -> mergeHistoryRows(db, snap)
                 }
             }
         } else {
@@ -581,4 +577,16 @@ interface AddonDao {
         if (confirmedHistory.isNotEmpty()) upsertHistoryItems(confirmedHistory)
         if (ownerProfileId != null) setRuntimeOwner(RuntimeOwnerEntity(profileId = ownerProfileId))
     }
+}
+
+/**
+ * Crash-recovery merge of one history row present in both the live DB ([db]) and the profile
+ * snapshot ([snap]): the newer side wins outright, watched flag included, so an explicit unwatch
+ * made after the snapshot is not resurrected. Only when both sides carry the same lastWatched
+ * (no way to tell them apart) is a watched flag on either side kept.
+ */
+internal fun mergeHistoryRows(db: WatchHistoryEntity, snap: WatchHistoryEntity): WatchHistoryEntity = when {
+    snap.lastWatched > db.lastWatched -> snap
+    snap.lastWatched < db.lastWatched -> db
+    else -> if (db.watched && !snap.watched) snap.copy(watched = true) else if (snap.watched && !db.watched) db.copy(watched = true) else snap
 }

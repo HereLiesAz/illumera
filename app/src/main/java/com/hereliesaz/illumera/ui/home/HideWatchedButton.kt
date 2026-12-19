@@ -34,22 +34,33 @@ class RowWatchedFilter(
  * button for the same row reclaims focus from here. Main thread only.
  */
 internal object HideWatchedFocus {
-    private const val VALID_MS = 2_000L
+    internal const val VALID_MS = 2_000L
     private var pendingRowId: String? = null
     private var pressedAt = 0L
 
-    fun press(rowId: String) {
+    fun press(rowId: String, now: Long = android.os.SystemClock.uptimeMillis()) {
         pendingRowId = rowId
-        pressedAt = android.os.SystemClock.uptimeMillis()
+        pressedAt = now
     }
 
-    /** True once for [rowId] if it was pressed within the last couple of seconds. */
-    fun consume(rowId: String): Boolean {
-        val hit = pendingRowId == rowId &&
-            android.os.SystemClock.uptimeMillis() - pressedAt <= VALID_MS
+    /**
+     * True once for the row that was pressed, within [VALID_MS] of the press. A different row's
+     * button composing in the meantime (another row, the grid header's eye) neither claims nor
+     * clears the pending press; an expired press is dropped by whoever asks next.
+     */
+    fun consume(rowId: String, now: Long = android.os.SystemClock.uptimeMillis()): Boolean {
+        val pending = pendingRowId ?: return false
+        if (now - pressedAt > VALID_MS) {
+            pendingRowId = null
+            return false
+        }
+        if (pending != rowId) return false
         pendingRowId = null
-        return hit
+        return true
     }
+
+    /** Test hook: forgets any pending press. */
+    internal fun reset() { pendingRowId = null; pressedAt = 0L }
 }
 
 val LocalRowWatchedFilter = compositionLocalOf<RowWatchedFilter?> { null }

@@ -20,7 +20,12 @@ class TraktPendingChangeStore(private val prefs: SharedPreferences) {
     constructor(@ApplicationContext context: Context) :
         this(context.getSharedPreferences("trakt_pending_changes", Context.MODE_PRIVATE))
 
-    enum class Kind { COLLECTION, HIDDEN, PLAYBACK_DELETE }
+    /**
+     * HIDDEN is the card menu's "Hide title" / Library Unhide; HIDDEN_DISLIKE is the Don't-like
+     * verdict's own hidden-from-recommendations write. They never share a key, so one cannot
+     * overwrite the other's queued change for the same title.
+     */
+    enum class Kind { COLLECTION, HIDDEN, HIDDEN_DISLIKE, PLAYBACK_DELETE }
     enum class Op { ADD, REMOVE }
 
     data class Pending(val kind: Kind, val id: String, val type: String, val op: Op)
@@ -32,6 +37,10 @@ class TraktPendingChangeStore(private val prefs: SharedPreferences) {
     fun clear(profileId: Int, kind: Kind, id: String) {
         prefs.edit { remove(key(profileId, kind, id)) }
     }
+
+    /** Ids with a queued hidden change of either kind (what a Trakt-hidden import must not undo). */
+    fun pendingHiddenIds(profileId: Int): Set<String> =
+        (pending(profileId, Kind.HIDDEN) + pending(profileId, Kind.HIDDEN_DISLIKE)).map { it.id }.toSet()
 
     fun pending(profileId: Int, kind: Kind? = null): List<Pending> {
         val prefix = "$profileId|"

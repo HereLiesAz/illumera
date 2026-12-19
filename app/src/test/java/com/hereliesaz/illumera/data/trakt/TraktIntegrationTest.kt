@@ -173,4 +173,34 @@ class TraktIntegrationTest {
         assertTrue(integration.pendingHiddenIds(1).containsAll(listOf("tt1", "tmdb:5")))
         assertEquals(TraktPendingChangeStore.Op.REMOVE, pending.pending(1).first().op)
     }
+
+    @Test
+    fun aDislikeAndAHideOfTheSameTitleKeepSeparateQueuedChanges() = runTest {
+        coEvery { api.addHiddenItems(any(), any()) } returns err(500)
+        coEvery { api.removeHiddenItems(any(), any()) } returns err(500)
+
+        integration.setHiddenFromRecommendations("tt1", "movie", true) // Dislike
+        integration.unhideTitle(listOf("tt1"), "movie")                // Library Unhide
+
+        val queued = pending.pending(1).associateBy { it.kind }
+        assertEquals(TraktPendingChangeStore.Op.ADD, queued.getValue(TraktPendingChangeStore.Kind.HIDDEN_DISLIKE).op)
+        assertEquals(TraktPendingChangeStore.Op.REMOVE, queued.getValue(TraktPendingChangeStore.Kind.HIDDEN).op)
+    }
+
+    @Test
+    fun drainResendsAQueuedDislikeHide() = runTest {
+        coEvery { api.addHiddenItems(any(), any()) } returns err(500) andThen ok()
+        integration.setHiddenFromRecommendations("tt1", "movie", true)
+        assertEquals(1, pending.pending(1, TraktPendingChangeStore.Kind.HIDDEN_DISLIKE).size)
+
+        integration.drainPending()
+        assertTrue(pending.pending(1).isEmpty())
+    }
+
+    @Test
+    fun unhidingADislikedTitleNeverTouchesTheAccount() = runTest {
+        assertFalse(integration.unhideTitle(listOf("tt1"), "movie", disliked = true))
+        assertTrue(pending.pending(1).isEmpty())
+        coVerify(exactly = 0) { api.removeHiddenItems(any(), any<TraktSyncRequest>()) }
+    }
 }

@@ -378,4 +378,120 @@ class TraktSignalSyncerTest {
         assertTrue(syncer.syncHidden(1))
         assertTrue(hiddenStore.ids.value.contains("tt0000070"))
     }
+
+    private fun status(code: Int) = Response.error<TraktSyncResponse>(code, "".toResponseBody("text/plain".toMediaType()))
+
+    // ── Outbox 4xx handling ──
+
+    @Test
+    fun recoverableClientErrorsKeepTheVerdictQueuedAndPermanentOnesDropIt() = runTest {
+        for (code in listOf(401, 403, 408, 420, 423, 429)) {
+            outbox.clear(1, "tt1")
+            coEvery { api.addRatings(any()) } returns status(code)
+            syncer.pushVerdict(1, listOf("tt1"), "movie", "One", Taste.LOVE)
+            assertEquals("$code stays queued", 1, outbox.pending(1).size)
+        }
+        for (code in listOf(400, 404, 409, 422)) {
+            outbox.clear(1, "tt1")
+            coEvery { api.addRatings(any()) } returns status(code)
+            syncer.pushVerdict(1, listOf("tt1"), "movie", "One", Taste.LOVE)
+            assertTrue("$code is dropped", outbox.pending(1).isEmpty())
+        }
+    }
+
+    // ── Rating provenance ──
+
+    @Test
+    fun aLocalOnlyRatingIsNotErasedAsRemovedOnTrakt() = runTest {
+        // Write-back off: the verdict is recorded locally and never sent.
+        settings.setEnabled(false)
+        syncer.pushVerdict(1, listOf("tt7"), "movie", "Seven", Taste.LOVE)
+        verdicts.value = mapOf("tt7" to TasteEntry("tt7", "movie", "Seven", Taste.LOVE))
+        settings.setEnabled(true)
+        coEvery { api.addRatings(any()) } returns ok()
+        applied.clear()
+
+        stubRatings() // Trakt has no rating for tt7
+        syncer.syncRatings(1)
+
+        assertEquals(10, store.snapshot().find("tt7")!!.rating)
+        assertTrue("the verdict must not be cleared", applied.none { it.title == "Seven" && it.taste == null })
+    }
+
+    @Test
+    fun aVerdictSetBeforeConnectingIsQueuedNotWipedOnTheFirstSync() = runTest {
+        // Production path: the verdict is recorded through pushVerdict while Trakt is not connected.
+        every { auth.getAccessToken() } returns null
+        syncer.pushVerdict(1, listOf("tt7", "tmdb:7"), "movie", "Seven", Taste.LIKE)
+        verdicts.value = mapOf("tt7" to TasteEntry("tt7", "movie", "Seven", Taste.LIKE))
+        every { auth.getAccessToken() } returns "token"
+        coEvery { api.addRatings(any()) } returns ok()
+        stubRatings()
+
+        syncer.syncRatings(1)
+
+        coVerify(exactly = 1) { api.addRatings(match { it.movies!!.single().ids.imdb == "tt7" && it.movies!!.single().rating == 8 }) }
+        assertEquals(8, store.snapshot().find("tt7")!!.rating)
+        assertTrue(applied.none { it.title == "Seven" && it.taste == null })
+    }
+
+    @Test
+    fun aRatingSeenOnTraktIsClearedWhenItIsRemovedThere() = runTest {
+        coEvery { api.addRatings(any()) } returns ok()
+        syncer.pushVerdict(1, listOf("tt0113277"), "movie", "Heat", Taste.LOVE) // confirmed push
+        stubRatings(movies = "[]", shows = "[]")
+        syncer.syncRatings(1)
+        assertNull("a confirmed push later gone from Trakt is a removal", store.snapshot().find("tt0113277")?.rating)
+    }
+
+    // ── tmdb id shared by a movie and a show ──
+
+    @Test
+    fun aMovieAndAShowSharingATmdbIdKeepTheirOwnRatings() = runTest {
+        stubRatings(
+            movies = """[{"rated_at":"2024-01-01T00:00:00.000Z","rating":10,"type":"movie","movie":{"title":"M","ids":{"tmdb":5}}}]""",
+            shows = """[{"rated_at":"2024-01-01T00:00:00.000Z","rating":2,"type":"show","show":{"title":"S","ids":{"tmdb":5}}}]"""
+        )
+        syncer.syncRatings(1)
+
+        val snap = store.snapshot()
+        assertEquals(10, snap.findTyped("movie", "tmdb:5")!!.rating)
+        assertEquals(2, snap.findTyped("series", "tmdb:5")!!.rating)
+        assertEquals(2, snap.titles.size)
+
+        // One of them removed on Trakt leaves the other alone.
+        stubRatings(movies = "[]", shows = """[{"rated_at":"2024-01-01T00:00:00.000Z","rating":2,"type":"show","show":{"title":"S","ids":{"tmdb":5}}}]""")
+        syncer.syncRatings(1)
+        assertNull(store.snapshot().findTyped("movie", "tmdb:5"))
+        assertEquals(2, store.snapshot().findTyped("series", "tmdb:5")!!.rating)
+    }
+
+    // ── Hide / un-hide race ──
+
+    @Test
+    fun aHideMadeWhileTheFetchIsInFlightIsNotRevertedByIt() = runTest {
+        hiddenStore.hide(listOf("tt0000081"), "movie", "Old", synced = true)
+        coEvery { api.getHidden(any(), any(), any(), any()) } returns Response.success(emptyList())
+        coEvery { api.getHidden("recommendations", "movie", any(), any()) } coAnswers {
+            // The viewer hides a title (synced as soon as the push is queued) mid-fetch.
+            hiddenStore.hide(listOf("tt0000082"), "movie", "New", synced = true)
+            Response.success(emptyList())
+        }
+        assertTrue(syncer.syncHidden(1))
+        assertTrue("hid during the fetch: kept", hiddenStore.ids.value.contains("tt0000082"))
+        assertTrue("hid before the fetch and absent remotely: removed", !hiddenStore.ids.value.contains("tt0000081"))
+    }
+
+    @Test
+    fun anUnhideMadeWhileTheFetchIsInFlightIsNotRevertedByIt() = runTest {
+        hiddenStore.hide(listOf("tt0000083"), "movie", "Gone", synced = true)
+        coEvery { api.getHidden(any(), any(), any(), any()) } returns Response.success(emptyList())
+        coEvery { api.getHidden("recommendations", "movie", any(), any()) } coAnswers {
+            // Trakt's (stale) list still has it; the viewer un-hides it before the response lands.
+            hiddenStore.unhide(listOf("tt0000083"))
+            Response.success(recsJson("tt0000083"))
+        }
+        assertTrue(syncer.syncHidden(1))
+        assertTrue(!hiddenStore.ids.value.contains("tt0000083"))
+    }
 }

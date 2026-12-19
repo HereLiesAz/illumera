@@ -11,6 +11,7 @@ import com.hereliesaz.illumera.data.taste.HiddenTitle
 import com.hereliesaz.illumera.data.taste.TitleRemovalService
 import com.hereliesaz.illumera.data.taste.baseTitleId
 import com.hereliesaz.illumera.data.taste.titleAliases
+import com.hereliesaz.illumera.data.taste.withoutHidden
 import com.hereliesaz.illumera.data.trakt.TraktIntegration
 import com.hereliesaz.illumera.ui.components.MediaActionTarget
 import dagger.hilt.android.lifecycle.HiltViewModel
@@ -63,6 +64,12 @@ internal fun hiddenEntriesToItems(entries: List<HiddenTitle>, art: Map<String, M
             releaseInfo = extra?.releaseInfo
         )
     }.sortedBy { it.name.lowercase() }
+
+/** Library entries whose id, under any alias, is not hidden. */
+internal fun withoutHiddenLibraryEntries(
+    entries: List<WatchlistViewModel.LibraryEntry>,
+    hidden: Set<String>
+): List<WatchlistViewModel.LibraryEntry> = entries.withoutHidden(hidden) { it.item.id }
 
 /** Every id of the hidden entry that [id] names (any alias); [id] itself when it has no entry. */
 internal fun hiddenIdsFor(entries: List<HiddenTitle>, id: String): List<String> {
@@ -125,7 +132,8 @@ class WatchlistViewModel @Inject constructor(
         val ids = hiddenIdsFor(entries, target.id)
         val type = if (target.type == "movie") "movie" else "series"
         titleRemovalService.unhide(ids)
-        viewModelScope.launch(Dispatchers.IO) { traktIntegration.unhideTitle(ids, type) }
+        val disliked = titleRemovalService.isDisliked(ids + target.id)
+        viewModelScope.launch(Dispatchers.IO) { traktIntegration.unhideTitle(ids, type, disliked) }
     }
 
     // Touched from Main (resolvePosterIfNeeded) and IO (the launch's finally) — must be concurrent.
@@ -170,8 +178,9 @@ class WatchlistViewModel @Inject constructor(
         .flatMapLatest { profileId ->
             if (profileId == null) flowOf(emptyList())
             else combine(
-                dao.getWatchlist(profileId), dao.getWatchHistory(), enrichedLibraryMetas
-            ) { saved, history, enrichment ->
+                dao.getWatchlist(profileId), dao.getWatchHistory(), enrichedLibraryMetas,
+                titleRemovalService.hiddenIds
+            ) { saved, history, enrichment, hidden ->
                 fun enriched(item: MetaItem): MetaItem {
                     val extra = enrichment["$profileId:${item.type}:${item.id}"] ?: return item
                     return item.copy(
@@ -209,7 +218,8 @@ class WatchlistViewModel @Inject constructor(
                 val savedEntries = saved.map { item ->
                     LibraryEntry(enriched(item.toMetaItem()), item.addedAt, 0L, false, 0)
                 }
-                aggregateLibraryEntries(savedEntries + historyEntries)
+                // Hidden titles live behind the Library's Hidden filter, never in the normal list.
+                withoutHiddenLibraryEntries(aggregateLibraryEntries(savedEntries + historyEntries), hidden)
             }
         }.stateIn(
             viewModelScope,

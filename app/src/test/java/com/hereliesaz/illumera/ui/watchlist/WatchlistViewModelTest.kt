@@ -5,6 +5,10 @@ import com.hereliesaz.illumera.data.model.WatchlistEntity
 import com.hereliesaz.illumera.data.model.WatchHistoryEntity
 import com.hereliesaz.illumera.data.profile.ProfileConfigurationManager
 import com.hereliesaz.illumera.data.repository.AddonRepository
+import com.hereliesaz.illumera.data.taste.TitleRemovalService
+import com.hereliesaz.illumera.data.trakt.TraktIntegration
+import com.hereliesaz.illumera.ui.components.MediaActionTarget
+import io.mockk.coVerify
 import io.mockk.every
 import io.mockk.mockk
 import kotlinx.coroutines.Dispatchers
@@ -52,6 +56,56 @@ class WatchlistViewModelTest {
         every { dao.getWatchlistByType(2, "series") } returns flowOf(
             listOf(WatchlistEntity(profileId = 2, id = "s2", type = "series", title = "Series Two", poster = null, addedAt = 2L))
         )
+    }
+
+    private fun removalService(
+        hidden: Set<String> = emptySet(),
+        disliked: Boolean = false
+    ): TitleRemovalService = mockk<TitleRemovalService>(relaxed = true).also {
+        every { it.hiddenIds } returns MutableStateFlow(hidden)
+        every { it.hiddenEntries } returns MutableStateFlow(emptyList())
+        every { it.isDisliked(any()) } returns disliked
+    }
+
+    @Test
+    fun hiddenTitlesAreFilteredOutOfTheNormalLibraryUnderAnyAlias() {
+        fun entry(id: String) = WatchlistViewModel.LibraryEntry(
+            com.hereliesaz.illumera.data.model.stremio.MetaItem(id = id, type = "movie", name = id), 1L, 0L, false, 0
+        )
+        val kept = withoutHiddenLibraryEntries(
+            listOf(entry("tt1"), entry("tmdb:5"), entry("tt3")), setOf("tt1", "tmdb:5")
+        )
+        assertEquals(listOf("tt3"), kept.map { it.item.id })
+    }
+
+    @Test
+    fun libraryEntriesExcludeHiddenTitles() = runTest(dispatcher) {
+        every { dao.getWatchlist(1) } returns flowOf(listOf(
+            WatchlistEntity(1, "tt123", "movie", "Shown", null, 1000L),
+            WatchlistEntity(1, "tt456", "movie", "Hidden", null, 2000L)
+        ))
+        every { dao.getWatchHistory() } returns flowOf(emptyList())
+        val viewModel = WatchlistViewModel(
+            dao = dao, repository = mockk(relaxed = true), profileConfigurationManager = profileManager,
+            titleRemovalService = removalService(hidden = setOf("tt456")), traktIntegration = mockk(relaxed = true)
+        )
+        val collector = backgroundScope.launch { viewModel.libraryEntries.collect {} }
+        runCurrent()
+        advanceUntilIdle()
+        assertEquals(listOf("tt123"), viewModel.libraryEntries.value.map { it.item.id })
+        collector.cancel()
+    }
+
+    @Test
+    fun unhidingADislikedTitleKeepsItHiddenOnTrakt() = runTest(dispatcher) {
+        val trakt = mockk<TraktIntegration>(relaxed = true)
+        val viewModel = WatchlistViewModel(
+            dao = dao, repository = mockk(relaxed = true), profileConfigurationManager = profileManager,
+            titleRemovalService = removalService(disliked = true), traktIntegration = trakt
+        )
+        viewModel.unhide(MediaActionTarget(id = "tt9", type = "movie", title = "Nine"))
+        advanceUntilIdle()
+        coVerify(timeout = 3000) { trakt.unhideTitle(any(), "movie", true) }
     }
 
     @After
@@ -288,7 +342,7 @@ class WatchlistViewModelTest {
         ))
         val viewModel = WatchlistViewModel(
             dao = dao, repository = mockk(relaxed = true), profileConfigurationManager = profileManager,
-            titleRemovalService = mockk(relaxed = true), traktIntegration = mockk(relaxed = true)
+            titleRemovalService = removalService(), traktIntegration = mockk(relaxed = true)
         )
         val collector = backgroundScope.launch { viewModel.libraryEntries.collect {} }
         runCurrent()
@@ -345,7 +399,7 @@ class WatchlistViewModelTest {
             dao = dao,
             repository = mockk<AddonRepository>(relaxed = true),
             profileConfigurationManager = profileManager,
-            titleRemovalService = mockk(relaxed = true),
+            titleRemovalService = removalService(),
             traktIntegration = mockk(relaxed = true)
         )
 
@@ -381,7 +435,7 @@ class WatchlistViewModelTest {
             dao = dao,
             repository = mockk<AddonRepository>(relaxed = true),
             profileConfigurationManager = profileManager,
-            titleRemovalService = mockk(relaxed = true),
+            titleRemovalService = removalService(),
             traktIntegration = mockk(relaxed = true)
         )
 

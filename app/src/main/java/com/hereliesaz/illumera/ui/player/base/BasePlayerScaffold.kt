@@ -364,7 +364,9 @@ fun BasePlayerScaffold(
     val hasError = !uiState.errorMessage.isNullOrBlank()
 
     // --- Autoplay next episode (reset when playback controller changes, i.e. new episode) ---
-    var autoplayCancelled by remember(playbackController) { mutableStateOf(false) }
+    // Reset only when the episode changes (controller or playback id), so Back/dismissing a
+    // hand-off keeps autoplay from re-firing for the same episode.
+    var autoplayCancelled by remember(playbackController, currentPlaybackId) { mutableStateOf(false) }
     var countdownSeconds by remember(playbackController) { mutableIntStateOf(10) }
     var countdownActive by remember(playbackController) { mutableStateOf(false) }
     // Countdown-expiry, STATE_ENDED and the manual "next episode" buttons can all fire
@@ -490,8 +492,8 @@ fun BasePlayerScaffold(
     LaunchedEffect(
         uiState.isEnded, autoplayFired, nextEpisodeInfo != null, autoplayEnabled, autoplayCancelled, hasError
     ) {
-        if (uiState.isEnded && autoplayEnabled && nextEpisodeInfo != null && !hasError &&
-            !autoplayCancelled && !autoplayFired
+        if (uiState.isEnded &&
+            autoplayMayFire(autoplayEnabled, nextEpisodeInfo != null, autoplayCancelled, autoplayFired, hasError)
         ) {
             fireNext()
         }
@@ -508,14 +510,20 @@ fun BasePlayerScaffold(
         playbackController, uiState.isEnded, uiState.isBuffering, autoplayFired, nextEpisodeInfo != null,
         autoplayEnabled, autoplayCancelled, hasError, uiState.durationMs
     ) {
-        if (uiState.isEnded || autoplayFired || nextEpisodeInfo == null || !autoplayEnabled ||
-            autoplayCancelled || hasError || uiState.durationMs <= 0L
+        if (uiState.isEnded || uiState.durationMs <= 0L ||
+            !autoplayMayFire(autoplayEnabled, nextEpisodeInfo != null, autoplayCancelled, autoplayFired, hasError)
         ) return@LaunchedEffect
+        val progress = PositionProgressTracker()
         while (true) {
             delay(1_000L)
-            val buffering = if (uiState.isBuffering && bufferingSinceMs > 0L)
-                android.os.SystemClock.elapsedRealtime() - bufferingSinceMs else 0L
-            if (isEndWindowStalled(uiState.positionMs, uiState.durationMs, uiState.isBuffering, buffering)) {
+            val now = android.os.SystemClock.elapsedRealtime()
+            val buffering = if (uiState.isBuffering && bufferingSinceMs > 0L) now - bufferingSinceMs else 0L
+            val noProgress = progress.poll(uiState.positionMs, now)
+            if (isEndWindowStalled(
+                    uiState.positionMs, uiState.durationMs, uiState.isPlaying, uiState.playWhenReady,
+                    uiState.isBuffering, buffering, noProgress
+                )
+            ) {
                 fireNext()
                 return@LaunchedEffect
             }
@@ -670,6 +678,8 @@ fun BasePlayerScaffold(
     fun handleBackAction() {
         when {
             episodeSwitchSources != null || isEpisodeSwitchLoading -> {
+                autoplayCancelled = true
+                countdownActive = false
                 onEpisodeSwitchDismissed?.invoke()
                 activePanel = PlayerPanel.EPISODES
                 showControls = true
@@ -1259,6 +1269,8 @@ fun BasePlayerScaffold(
             title = episodeSwitchTitle ?: "",
             sources = episodeSwitchSources,
             onClose = {
+                autoplayCancelled = true
+                countdownActive = false
                 onEpisodeSwitchDismissed?.invoke()
                 activePanel = PlayerPanel.EPISODES
                 showControls = true

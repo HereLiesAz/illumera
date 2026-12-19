@@ -18,6 +18,7 @@ import com.hereliesaz.illumera.data.profile.ProfileMutationCoordinator
 import com.hereliesaz.illumera.data.remote.TraktApiService
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -62,9 +63,21 @@ class TraktAuthManager @Inject constructor(
         private const val KEY_ACCESS_TOKEN = "access_token"
         private const val KEY_REFRESH_TOKEN = "refresh_token"
         private const val KEY_EXPIRES_AT = "expires_at"
+
+        /**
+         * Refreshes in flight, keyed by the refresh-token VALUE and shared by every profile and
+         * manager in the process. Forked profiles hold the same token, and Trakt rotates it on
+         * use, so two parallel refreshes with it would burn it and strand one profile.
+         */
+        private val inFlightRefreshes = java.util.concurrent.ConcurrentHashMap<String, CompletableDeferred<String?>>()
     }
 
-    private val prefs: SharedPreferences? by lazy {
+    /** Test hook: plain prefs standing in for the encrypted file. */
+    @Volatile internal var prefsOverride: SharedPreferences? = null
+
+    private val prefs: SharedPreferences? get() = prefsOverride ?: encryptedPrefs
+
+    private val encryptedPrefs: SharedPreferences? by lazy {
         try {
             createEncryptedPrefs()
         } catch (e: Exception) {
@@ -445,6 +458,34 @@ class TraktAuthManager @Inject constructor(
     suspend fun refreshAccessToken(): String? {
         val profileId = activeProfileId() ?: return null
         val refreshToken = getRefreshToken(profileId) ?: return null
+        val mine = CompletableDeferred<String?>()
+        val running = inFlightRefreshes.putIfAbsent(refreshToken, mine)
+        // Another profile (or request) is already spending this refresh token: wait for its
+        // result; rotation hands the new pair to every holder (see propagateRotatedTokens).
+        if (running != null) {
+            val shared = running.await()
+            if (shared != null) return shared
+            // The leader may have returned null only because the UI moved to another profile
+            // while it ran. If rotation then handed this profile a new pair, use it.
+            val stored = getRefreshToken(profileId)
+            return if (stored != null && stored != refreshToken) getAccessToken(profileId) else null
+        }
+        return try {
+            val result = refreshWith(profileId, refreshToken)
+            mine.complete(result)
+            result
+        } catch (t: Throwable) {
+            mine.complete(null)
+            throw t
+        } finally {
+            inFlightRefreshes.remove(refreshToken, mine)
+        }
+    }
+
+    private suspend fun refreshWith(profileId: Int, refreshToken: String): String? {
+        // A sibling profile may have spent this token between the caller's read and now.
+        val current = getRefreshToken(profileId)
+        if (current != null && current != refreshToken) return getAccessToken(profileId)
         return try {
             val response = traktApi.refreshToken(
                 mapOf(
@@ -474,6 +515,12 @@ class TraktAuthManager @Inject constructor(
                 val invalidGrant = response.code() == 400 &&
                     runCatching { response.errorBody()?.string() }.getOrNull()
                         ?.contains("invalid_grant") == true
+                val stored = getRefreshToken(profileId)
+                if (stored != null && stored != refreshToken) {
+                    // A forked sibling already rotated the shared token and handed us the new
+                    // pair: the one we sent is merely consumed, not revoked. Keep the session.
+                    return getAccessToken(profileId)
+                }
                 if (response.code() == 401 || response.code() == 403 || invalidGrant) {
                     // Refresh token is also invalid — user needs to re-authenticate
                     clearTokens(profileId)

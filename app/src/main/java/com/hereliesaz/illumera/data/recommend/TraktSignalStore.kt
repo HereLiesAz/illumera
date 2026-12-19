@@ -33,6 +33,11 @@ data class TitleSignal(
     // Trakt
     val rating: Int? = null,
     val ratedAt: Long? = null,
+    /**
+     * True once the rating was seen on Trakt (pulled, or confirmed by a successful push). Only
+     * such a rating can be "removed on Trakt"; one set locally and never sent must survive a pull.
+     */
+    val ratedFromTrakt: Boolean = false,
     /** Trakt hidden sections that list this title: recommendations, dropped, calendar, progress_watched. */
     val hidden: Set<String> = emptySet(),
     val plays: Int = 0,
@@ -50,7 +55,11 @@ data class TitleSignal(
     /** The account dropped the title from its library. A negative signal. */
     val stremioRemoved: Boolean = false
 ) {
-    val key: String get() = ids.firstOrNull().orEmpty()
+    /**
+     * The first id; a "tmdb:N" id is shared by a movie and a show, so it is prefixed with the type
+     * bucket and the two never collide.
+     */
+    val key: String get() = aliasKey(ids.firstOrNull().orEmpty(), type)
 
     private fun hasTrakt() = rating != null || hidden.isNotEmpty() || plays > 0 ||
         firstWatched != null || lastWatched != null
@@ -58,7 +67,7 @@ data class TitleSignal(
     private fun hasStremio() = stremioSeen
 
     internal fun withoutTrakt() = copy(
-        rating = null, ratedAt = null, hidden = emptySet(), plays = 0, distinct = 0,
+        rating = null, ratedAt = null, ratedFromTrakt = false, hidden = emptySet(), plays = 0, distinct = 0,
         firstWatched = null, lastWatched = null,
         genres = if (hasStremio()) genres else emptyList()
     )
@@ -71,6 +80,12 @@ data class TitleSignal(
     internal fun isBlank() = !hasTrakt() && !hasStremio()
 }
 
+private fun typeBucket(type: String) = if (type == "movie") "movie" else "series"
+
+/** The index key of [alias] for a [type]: tmdb ids are per type (a movie and a show may share N). */
+internal fun aliasKey(alias: String, type: String): String =
+    if (alias.startsWith("tmdb:")) "${typeBucket(type)}|$alias" else alias
+
 /** An immutable per-profile snapshot. [version] increases with every change. */
 class ProfileSignals(
     val titles: Map<String, TitleSignal> = emptyMap(),
@@ -78,7 +93,20 @@ class ProfileSignals(
     val version: Long = 0L
 ) {
     private val byAlias: Map<String, TitleSignal> by lazy {
-        buildMap { titles.values.forEach { t -> t.ids.forEach { put(it, t) } } }
+        buildMap { titles.values.forEach { t -> t.ids.forEach { if (!containsKey(it)) put(it, t) } } }
+    }
+    private val byTypedAlias: Map<String, TitleSignal> by lazy {
+        buildMap { titles.values.forEach { t -> t.ids.forEach { put(aliasKey(it, t.type), t) } } }
+    }
+
+    /** Like [find], but a "tmdb:N" id only matches a title of [type] (a movie and a show may share N). */
+    fun findTyped(type: String, vararg ids: String?): TitleSignal? {
+        for (raw in ids) {
+            raw ?: continue
+            byTypedAlias[aliasKey(raw, type)]?.let { return it }
+            byTypedAlias[aliasKey(rootId(raw), type)]?.let { return it }
+        }
+        return null
     }
 
     /** The title any of [ids] names; ids are matched whole, with an episode suffix stripped. */
@@ -119,19 +147,20 @@ class SignalEditor internal constructor(
 ) {
     private val byKey = LinkedHashMap<String, TitleSignal>().apply { titles.forEach { put(it.key, it) } }
     private val keyOfAlias = HashMap<String, String>().apply {
-        titles.forEach { t -> t.ids.forEach { put(it, t.key) } }
+        titles.forEach { t -> t.ids.forEach { put(aliasKey(it, t.type), t.key) } }
     }
 
     val all: Collection<TitleSignal> get() = byKey.values
 
-    fun find(ids: Collection<String>): TitleSignal? =
-        ids.firstNotNullOfOrNull { keyOfAlias[it]?.let(byKey::get) }
+    /** The title [ids] name for [type]; a "tmdb:N" id matches only a title of that type. */
+    fun find(ids: Collection<String>, type: String): TitleSignal? =
+        ids.firstNotNullOfOrNull { keyOfAlias[aliasKey(it, type)]?.let(byKey::get) }
 
     /** Applies [change] to the title [ids] names, creating it when new. */
     fun edit(ids: Collection<String>, type: String, title: String?, change: (TitleSignal) -> TitleSignal) {
         val clean = ids.filter { it.isNotBlank() }.distinct()
         if (clean.isEmpty()) return
-        val existing = find(clean)
+        val existing = find(clean, type)
         val base = existing ?: TitleSignal(ids = clean, type = type, title = title)
         val merged = change(base).let {
             it.copy(
@@ -151,11 +180,11 @@ class SignalEditor internal constructor(
     private fun replace(old: TitleSignal?, new: TitleSignal) {
         old?.let {
             byKey.remove(it.key)
-            it.ids.forEach(keyOfAlias::remove)
+            it.ids.forEach { id -> keyOfAlias.remove(aliasKey(id, it.type)) }
         }
         if (new.isBlank()) return
         byKey[new.key] = new
-        new.ids.forEach { keyOfAlias[it] = new.key }
+        new.ids.forEach { keyOfAlias[aliasKey(it, new.type)] = new.key }
     }
 
     internal fun snapshotTitles(): List<TitleSignal> = byKey.values.toList()
@@ -246,7 +275,7 @@ class TraktSignalStore internal constructor(
     fun recordWatched(profileId: Int, movies: List<TraktWatchedMovie>, shows: List<TraktWatchedShow>) {
         update(profileId) { e ->
             val seen = mutableSetOf<String>()
-            fun mark(ids: List<String>) { find(e, ids)?.let { seen += it.key } }
+            fun mark(ids: List<String>, type: String) { e.find(ids, type)?.let { seen += it.key } }
             movies.forEach { w ->
                 val ids = localIdsFor(w.movie.ids)
                 if (ids.isEmpty()) return@forEach
@@ -257,7 +286,7 @@ class TraktSignalStore internal constructor(
                         genres = w.movie.genres?.takeIf { it.isNotEmpty() } ?: t.genres
                     )
                 }
-                mark(ids)
+                mark(ids, "movie")
             }
             shows.forEach { w ->
                 val ids = localIdsFor(w.show.ids)
@@ -272,7 +301,7 @@ class TraktSignalStore internal constructor(
                         genres = w.show.genres?.takeIf { it.isNotEmpty() } ?: t.genres
                     )
                 }
-                mark(ids)
+                mark(ids, "series")
             }
             e.mapAll { t -> if (t.key in seen || t.plays == 0) t else t.copy(plays = 0, distinct = 0) }
             e.cursors[CURSOR_WATCHED_SNAPSHOT] = System.currentTimeMillis().toString()
@@ -308,8 +337,6 @@ class TraktSignalStore internal constructor(
             }
         }
     }
-
-    private fun find(e: SignalEditor, ids: List<String>) = e.find(ids)
 
     private fun read(profileId: Int): ProfileSignals = runCatching {
         val json = prefs.getString(key(profileId), null) ?: return ProfileSignals.EMPTY

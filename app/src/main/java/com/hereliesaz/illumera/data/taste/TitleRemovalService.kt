@@ -20,7 +20,8 @@ class TitleRemovalService @Inject constructor(
     private val playbackTrackSelectionStore: PlaybackTrackSelectionStore,
     private val profileConfigurationManager: ProfileConfigurationManager,
     private val dismissals: ContinueWatchingDismissals,
-    private val hiddenTitles: HiddenTitlesStore
+    private val hiddenTitles: HiddenTitlesStore,
+    private val tasteStore: TasteStore
 ) {
     /**
      * Continue Watching only: deletes the title's unfinished history rows and next-up entry and
@@ -35,13 +36,16 @@ class TitleRemovalService @Inject constructor(
     ) {
         dismissals.dismiss(ids + canonicalId)
         withContext(Dispatchers.IO) {
-            profileConfigurationManager.withActiveProfileRuntime(profileId) {
+            // DAO work only under the runtime lock; the Trakt calls follow once it is released
+            // (the playback deletes are queued, so their order against the DAO work is safe).
+            val rows = profileConfigurationManager.withActiveProfileRuntime(profileId) {
                 val rows = historyRows(canonicalId, type).filter { !it.watched }
                 rows.forEach { dao.deleteHistoryItem(it.id) }
                 if (type != "movie") dao.deleteSeriesNextUp(profileId, canonicalId)
-                if (traktAvailable) {
-                    bestEffort { rows.filter { it.scrobbled }.forEach { traktSyncManager.deletePlaybackFromTrakt(it.id) } }
-                }
+                rows
+            }
+            if (traktAvailable) {
+                bestEffort { rows.filter { it.scrobbled }.forEach { traktSyncManager.deletePlaybackFromTrakt(it.id) } }
             }
             saveRuntimeState()
         }
@@ -58,9 +62,13 @@ class TitleRemovalService @Inject constructor(
         traktAvailable: Boolean
     ) {
         withContext(Dispatchers.IO) {
-            profileConfigurationManager.withActiveProfileRuntime(profileId) {
+            // Local (DAO and store) work under the runtime lock; Trakt / wutch calls after it.
+            var watchlistPush: (suspend () -> Unit)? = null
+            val rows = profileConfigurationManager.withActiveProfileRuntime(profileId) {
                 val rows = historyRows(canonicalId, type)
-                traktSyncManager.removeFromWatchlist(profileId, canonicalId, type, syncToTrakt = traktAvailable)
+                watchlistPush = traktSyncManager.removeFromWatchlistLocal(
+                    profileId, canonicalId, type, syncToTrakt = traktAvailable
+                )
                 if (type == "movie") {
                     dao.deleteHistoryItem(canonicalId)
                     sourceSelectionStore.clearSelection(canonicalId)
@@ -71,17 +79,19 @@ class TitleRemovalService @Inject constructor(
                     sourceSelectionStore.clearSelectionsForPrefix(canonicalId)
                     playbackTrackSelectionStore.clearSelectionsForPrefix(canonicalId)
                 }
-                if (traktAvailable) {
-                    bestEffort {
-                        rows.filter { it.scrobbled }.forEach { traktSyncManager.deletePlaybackFromTrakt(it.id) }
-                        if (type == "movie") {
-                            if (rows.any { it.watched }) traktSyncManager.pushMovieUnwatched(canonicalId)
-                        } else {
-                            val watched = rows.filter { it.watched }
-                                .mapNotNull { seasonEpisodeOf(canonicalId, it.id) }
-                            if (watched.isNotEmpty()) {
-                                traktSyncManager.pushSeriesEpisodesWatched(canonicalId, watched, watched = false)
-                            }
+                rows
+            }
+            bestEffort { watchlistPush?.invoke() }
+            if (traktAvailable) {
+                bestEffort {
+                    rows.filter { it.scrobbled }.forEach { traktSyncManager.deletePlaybackFromTrakt(it.id) }
+                    if (type == "movie") {
+                        if (rows.any { it.watched }) traktSyncManager.pushMovieUnwatched(canonicalId)
+                    } else {
+                        val watched = rows.filter { it.watched }
+                            .mapNotNull { seasonEpisodeOf(canonicalId, it.id) }
+                        if (watched.isNotEmpty()) {
+                            traktSyncManager.pushSeriesEpisodesWatched(canonicalId, watched, watched = false)
                         }
                     }
                 }
@@ -100,6 +110,10 @@ class TitleRemovalService @Inject constructor(
 
     /** The active profile's hidden entries, for the Library's Hidden filter. */
     val hiddenEntries get() = hiddenTitles.entries
+
+    /** Whether the viewer's verdict on any of [ids] is Don't like (which Trakt also lists as hidden). */
+    fun isDisliked(ids: Collection<String>): Boolean =
+        tasteStore.tasteOf(*ids.toTypedArray()) == Taste.DISLIKE
 
     /** Un-hides the title under every alias of [ids]. */
     fun unhide(ids: Collection<String>) = hiddenTitles.unhide(ids)

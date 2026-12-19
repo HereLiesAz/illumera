@@ -32,6 +32,23 @@ class TraktHistoryOutbox(private val prefs: SharedPreferences) {
         prefs.edit { putString(key(profileId, normalizePlaybackId(id)), "${op.name}|$atMs") }
     }
 
+    /** Like [mark], but leaves a newer queued change for the same id alone (a re-queue of an older send). */
+    fun markUnlessNewer(profileId: Int, id: String, op: Op, atMs: Long) {
+        val key = key(profileId, normalizePlaybackId(id))
+        val existingAt = prefs.getString(key, null)?.substringAfter('|')?.toLongOrNull()
+        if (existingAt != null && existingAt > atMs) return
+        prefs.edit { putString(key, "${op.name}|$atMs") }
+    }
+
+    /**
+     * Clears [id] only if its queued entry is still exactly ([op], [atMs]): a response to an
+     * older send must not wipe a newer change queued while it was in flight.
+     */
+    fun clearIfUnchanged(profileId: Int, id: String, op: Op, atMs: Long) {
+        val key = key(profileId, normalizePlaybackId(id))
+        if (prefs.getString(key, null) == "${op.name}|$atMs") prefs.edit { remove(key) }
+    }
+
     fun clear(profileId: Int, id: String) {
         prefs.edit { remove(key(profileId, normalizePlaybackId(id))) }
     }
