@@ -23,6 +23,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.itemsIndexed
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
@@ -41,6 +42,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
@@ -64,6 +66,7 @@ import com.hereliesaz.illumera.data.model.stremio.MetaItem
 import com.hereliesaz.illumera.domain.ScreenGenreRows
 import com.hereliesaz.illumera.domain.StreamingOriginals
 import com.hereliesaz.illumera.ui.components.LumeraCard
+import com.hereliesaz.illumera.ui.components.shimmer
 import com.hereliesaz.illumera.ui.navigation.focus.FocusMemory
 import com.hereliesaz.illumera.ui.navigation.focus.RestoreFocusOnResume
 import com.hereliesaz.illumera.ui.navigation.focus.focusMemoryRoot
@@ -79,6 +82,19 @@ internal const val GRID_POSTER_PREFETCH_RADIUS = 3
 internal enum class GridHeaderUpTarget { SORT, BACK }
 internal fun gridFirstRowUpTarget(hasSortControls: Boolean): GridHeaderUpTarget =
     if (hasSortControls) GridHeaderUpTarget.SORT else GridHeaderUpTarget.BACK
+/** [items] without the titles in [watchedIds] when [hideWatched]; otherwise [items] itself. */
+internal fun gridVisibleItems(items: List<MetaItem>, watchedIds: Set<String>, hideWatched: Boolean): List<MetaItem> =
+    if (!hideWatched || watchedIds.isEmpty()) items else items.filterNot { it.id in watchedIds }
+
+/**
+ * Whether the grid should ask for more titles although it shows none: Hide Watched removed every
+ * loaded title ([hiddenCount] > 0), so scrolling can never trigger the next page.
+ */
+internal fun gridNeedsMoreWhenEmpty(visibleCount: Int, hiddenCount: Int): Boolean =
+    visibleCount == 0 && hiddenCount > 0
+
+private const val GRID_PLACEHOLDER_COUNT = 12
+private const val GRID_SETTLE_AFTER_MS = 8_000L
 private const val ORIGINALS_OPTION = "ORIGINALS"
 private const val DPAD_REPEAT_INTERVAL_HORIZONTAL_MS = 150L
 private const val DPAD_REPEAT_INTERVAL_VERTICAL_MS = 200L
@@ -118,7 +134,10 @@ fun GridViewScreen(
     focusMemory: FocusMemory = rememberFocusMemory(),
     sortable: Boolean = false,
     // The service's own productions (StreamingOriginals keys); null leaves "Originals" out.
-    originalKeys: Set<String>? = null
+    originalKeys: Set<String>? = null,
+    // Hide Watched: the same filter the rows use, keyed by the grid's row id. Null = no eye.
+    watchedFilter: RowWatchedFilter? = null,
+    watchedRowId: String? = null
 ) {
     var orderName by androidx.compose.runtime.saveable.rememberSaveable {
         mutableStateOf(ScreenGenreRows.TitleOrder.CATALOG.name)
@@ -133,9 +152,14 @@ fun GridViewScreen(
             else -> ScreenGenreRows.sortTitles(items, order)
         }
     }
+    val hideWatched = watchedFilter != null && watchedRowId != null && watchedFilter.hides(watchedRowId)
+    val visible = remember(shown, watchedIds, hideWatched) { gridVisibleItems(shown, watchedIds, hideWatched) }
     GridViewContent(
         title = title,
-        items = shown,
+        items = visible,
+        hiddenCount = shown.size - visible.size,
+        watchedFilter = watchedFilter,
+        watchedRowId = watchedRowId,
         onMovieClick = onMovieClick,
         onBack = onBack,
         onLoadMore = onLoadMore,
@@ -225,7 +249,11 @@ private fun GridViewContent(
     // The grid's place in its back-stack entry: the focused card ("item:<index>"). The scroll
     // comes back with the saveable grid state.
     focusMemory: FocusMemory = rememberFocusMemory(),
-    headerExtra: (@Composable (FocusRequester) -> Unit)? = null
+    headerExtra: (@Composable (FocusRequester) -> Unit)? = null,
+    // Titles Hide Watched removed from [items]; > 0 with nothing shown keeps shimmer placeholders up.
+    hiddenCount: Int = 0,
+    watchedFilter: RowWatchedFilter? = null,
+    watchedRowId: String? = null
 ) {
     val context = LocalContext.current
     val density = LocalDensity.current
@@ -261,9 +289,20 @@ private fun GridViewContent(
     
     // Lazy pagination: load more items when scrolling near the end
     val lastVisibleIndex = gridState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0
-    LaunchedEffect(lastVisibleIndex, items.size) {
+    LaunchedEffect(lastVisibleIndex, items.size, hiddenCount) {
         if (items.size > 0 && lastVisibleIndex >= items.size - 12) {
             onLoadMore()
+        } else if (gridNeedsMoreWhenEmpty(items.size, hiddenCount)) {
+            // Everything loaded so far is watched and hidden: keep paging until something shows.
+            onLoadMore()
+        }
+    }
+    // Placeholders shimmer until more titles stop arriving, then settle to a note.
+    var placeholdersSettled by remember(hiddenCount, items.size) { mutableStateOf(false) }
+    LaunchedEffect(hiddenCount, items.size) {
+        if (gridNeedsMoreWhenEmpty(items.size, hiddenCount)) {
+            kotlinx.coroutines.delay(GRID_SETTLE_AFTER_MS)
+            placeholdersSettled = true
         }
     }
     
@@ -349,6 +388,28 @@ private fun GridViewContent(
                 verticalArrangement = Arrangement.spacedBy(24.dp),
                 modifier = Modifier.fillMaxSize()
             ) {
+                if (gridNeedsMoreWhenEmpty(items.size, hiddenCount)) {
+                    if (placeholdersSettled) {
+                        item(key = "watched_note", span = { GridItemSpan(maxLineSpan) }) {
+                            Text(
+                                text = "Everything loaded here is watched",
+                                color = Color.White.copy(0.45f),
+                                style = MaterialTheme.typography.bodyMedium,
+                                modifier = Modifier.padding(vertical = 24.dp)
+                            )
+                        }
+                    } else {
+                        items(GRID_PLACEHOLDER_COUNT, key = { "placeholder_$it" }) {
+                            Box(
+                                Modifier
+                                    .fillMaxWidth()
+                                    .aspectRatio(2f / 3f)
+                                    .clip(androidx.compose.foundation.shape.RoundedCornerShape(12.dp))
+                                    .shimmer()
+                            )
+                        }
+                    }
+                }
                 itemsIndexed(
                     items = items,
                     key = { index, item -> "${item.id}_$index" }
@@ -565,6 +626,33 @@ LumeraCard(
                         color = MaterialTheme.colorScheme.onBackground
                     )
                 )
+                // Hide Watched, the same control and filter the rows use. The header stays
+                // composed while the list changes, so focus stays on the eye.
+                if (watchedFilter != null && watchedRowId != null) {
+                    CompositionLocalProvider(LocalRowWatchedFilter provides watchedFilter) {
+                        val eye = hideWatchedActions(watchedRowId)
+                        if (eye != null) {
+                            Box(
+                                Modifier.onPreviewKeyEvent { event ->
+                                    if (event.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+                                    when (event.key) {
+                                        Key.DirectionDown -> {
+                                            if (headerExtra != null) {
+                                                sortFocusRequester.requestFocus()
+                                            } else {
+                                                (cardRequesters[lastFocusedPosterIndex] ?: cardRequesters[0])
+                                                    ?.requestFocus()
+                                            }
+                                            true
+                                        }
+                                        Key.DirectionUp, Key.DirectionRight -> true
+                                        else -> false
+                                    }
+                                }
+                            ) { Row(verticalAlignment = Alignment.CenterVertically) { eye() } }
+                        }
+                    }
+                }
             }
 
             // Sort and filter chips on their own row; they scroll sideways when they don't fit.

@@ -1,5 +1,6 @@
 package com.hereliesaz.illumera.ui.studio
 
+import com.hereliesaz.illumera.data.taste.hidesId
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.ExperimentalFoundationApi
@@ -315,7 +316,7 @@ private fun DiscoverRailSection(
     val hidden by hiltViewModel<com.hereliesaz.illumera.ui.components.MediaActionsViewModel>()
         .hiddenIds.collectAsStateWithLifecycle()
     val shownItems = remember(rail.items, hidden) {
-        rail.items.filterNot { "tmdb:${it.tmdbId}" in hidden }
+        rail.items.filterNot { hidden.hidesId("tmdb:${it.tmdbId}") }
     }
     val density = LocalDensity.current
     val repeatGate = remember { DpadRepeatGate(horizontalRepeatIntervalMs = 150L) }

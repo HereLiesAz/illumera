@@ -1,5 +1,6 @@
 package com.hereliesaz.illumera.ui.details
 
+import com.hereliesaz.illumera.data.taste.hidesId
 import com.hereliesaz.illumera.data.taste.dislikes
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.core.Spring
@@ -53,6 +54,8 @@ import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.BookmarkBorder
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.LibraryAdd
+import androidx.compose.material.icons.filled.LibraryAddCheck
 import androidx.compose.material.icons.automirrored.filled.List
 import androidx.compose.material.icons.filled.SwapHoriz
 import androidx.compose.material.icons.filled.VideoLibrary
@@ -782,6 +785,16 @@ fun DetailsScreen(
                             focusMemory = focusMemory,
                             actions = tasteActions
                         )
+                        DetailsTraktButtons(
+                            target = com.hereliesaz.illumera.ui.components.MediaActionTarget(
+                                id = state.resolvedId ?: state.meta?.id ?: streamId,
+                                type = type,
+                                title = state.meta?.name.orEmpty(),
+                                poster = state.meta?.poster
+                            ),
+                            focusMemory = focusMemory,
+                            actions = tasteActions
+                        )
 
                         if (resumePlaybackId != null) {
                             ExpandableIconButton(
@@ -905,6 +918,16 @@ fun DetailsScreen(
                             focusMemory = focusMemory,
                             actions = tasteActions
                         )
+                        DetailsTraktButtons(
+                            target = com.hereliesaz.illumera.ui.components.MediaActionTarget(
+                                id = state.resolvedId ?: state.meta?.id ?: streamId,
+                                type = type,
+                                title = state.meta?.name.orEmpty(),
+                                poster = state.meta?.poster
+                            ),
+                            focusMemory = focusMemory,
+                            actions = tasteActions
+                        )
 
                         if (resumePlaybackId != null) {
                             ExpandableIconButton(
@@ -940,10 +963,10 @@ fun DetailsScreen(
                 val networks = enrichment.networks.orEmpty()
                 val tmdbRecommendations = state.tmdbRecommendations
                     .filterNot {
-                        "tmdb:${it.tmdbId}".let { id -> dislikeTastes.dislikes(id) || id in hiddenTitleIds }
+                        "tmdb:${it.tmdbId}".let { id -> dislikeTastes.dislikes(id) || hiddenTitleIds.hidesId(id) }
                     }
                 val tmdbCollection = state.tmdbCollection
-                    .filterNot { "tmdb:${it.tmdbId}" in hiddenTitleIds }
+                    .filterNot { hiddenTitleIds.hidesId("tmdb:${it.tmdbId}") }
 
                 val leadingCrew = directorMembers + writerMembers
                 // Modifier applied to the first TMDB section so Up always returns to the Play button
@@ -1782,6 +1805,55 @@ private fun playbackIdBelongsToSeries(seriesId: String, playbackId: String): Boo
     val episode = parts.last().toIntOrNull()
     if (season == null || episode == null) return playbackId == seriesId
     return parts.dropLast(2).joinToString(":") == seriesId
+}
+
+/**
+ * Trakt surfaces for this title, only while Trakt is connected and the title has a Trakt identity:
+ * the Library (collection) toggle and the viewer's own Trakt rating. The Love / Like / Don't like
+ * verdict beside it is that rating (10 / 8 / 2, see TraktSignalSyncer), so setting or clearing the
+ * verdict there is how a rating is set or removed. The state is re-read whenever the verdict changes.
+ */
+@Composable
+private fun DetailsTraktButtons(
+    target: com.hereliesaz.illumera.ui.components.MediaActionTarget,
+    focusMemory: FocusMemory,
+    actions: com.hereliesaz.illumera.ui.components.MediaActionsViewModel
+) {
+    val tastes by actions.tastes.collectAsStateWithLifecycle()
+    val taste = (tastes[target.id] ?: tastes[target.id.substringBefore(':')])?.taste
+    var traktState by remember(target.id) { mutableStateOf(com.hereliesaz.illumera.ui.components.TraktTitleState()) }
+    var reload by remember { androidx.compose.runtime.mutableIntStateOf(0) }
+    LaunchedEffect(target.id, taste, reload) {
+        traktState = try {
+            actions.traktTitleState(target)
+        } catch (cancelled: kotlinx.coroutines.CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            com.hereliesaz.illumera.ui.components.TraktTitleState()
+        }
+    }
+    if (!traktState.connected) return
+    val scope = rememberCoroutineScope()
+    ExpandableIconButton(
+        label = if (traktState.inCollection) "In Trakt library" else "Add to Trakt library",
+        icon = if (traktState.inCollection) Icons.Default.LibraryAddCheck else Icons.Default.LibraryAdd,
+        modifier = Modifier.restorableFocus("hero:trakt_library", focusMemory),
+        isActive = traktState.inCollection,
+        onClick = {
+            scope.launch {
+                actions.setTraktCollection(target, !traktState.inCollection)
+                reload++
+            }
+        }
+    )
+    traktState.rating?.let { rating ->
+        Text(
+            text = "Trakt \u2605 $rating/10",
+            color = Color.White.copy(alpha = 0.8f),
+            style = MaterialTheme.typography.labelLarge,
+            modifier = Modifier.padding(horizontal = 6.dp)
+        )
+    }
 }
 
 /** Love / Like / Don't like for this title; choosing the active verdict again clears it. */

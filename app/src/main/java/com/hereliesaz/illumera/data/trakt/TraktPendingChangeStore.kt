@@ -20,7 +20,7 @@ class TraktPendingChangeStore(private val prefs: SharedPreferences) {
     constructor(@ApplicationContext context: Context) :
         this(context.getSharedPreferences("trakt_pending_changes", Context.MODE_PRIVATE))
 
-    enum class Kind { COLLECTION, HIDDEN }
+    enum class Kind { COLLECTION, HIDDEN, PLAYBACK_DELETE }
     enum class Op { ADD, REMOVE }
 
     data class Pending(val kind: Kind, val id: String, val type: String, val op: Op)

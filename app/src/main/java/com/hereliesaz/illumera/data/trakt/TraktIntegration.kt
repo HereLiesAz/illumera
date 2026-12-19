@@ -90,6 +90,7 @@ class TraktIntegration @Inject constructor(
                     if (add) traktSyncManager.pushAddToCollection(change.id, change.type)
                     else traktSyncManager.pushRemoveFromCollection(change.id, change.type)
                 TraktPendingChangeStore.Kind.HIDDEN -> sendHidden(change.id, change.type, add)
+                TraktPendingChangeStore.Kind.PLAYBACK_DELETE -> traktSyncManager.retryPlaybackDelete(change.id)
             }
             if (ok) pendingChanges.clear(profile, change.kind, change.id)
         }

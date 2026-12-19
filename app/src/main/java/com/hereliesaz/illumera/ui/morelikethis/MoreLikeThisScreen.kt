@@ -1,5 +1,6 @@
 package com.hereliesaz.illumera.ui.morelikethis
 
+import com.hereliesaz.illumera.data.taste.hidesId
 import com.hereliesaz.illumera.data.taste.dislikes
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -95,7 +96,7 @@ fun MoreLikeThisScreen(
                     val hidden by actions.hiddenIds.collectAsStateWithLifecycle()
                     val shown = remember(current.items, tastes, hidden) {
                         current.items.filterNot {
-                            tastes.dislikes("tmdb:${it.tmdbId}") || "tmdb:${it.tmdbId}" in hidden
+                            tastes.dislikes("tmdb:${it.tmdbId}") || hidden.hidesId("tmdb:${it.tmdbId}")
                         }
                     }
                     LazyVerticalGrid(

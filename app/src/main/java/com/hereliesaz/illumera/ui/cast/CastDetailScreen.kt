@@ -1,5 +1,6 @@
 package com.hereliesaz.illumera.ui.cast
 
+import com.hereliesaz.illumera.data.taste.hidesId
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.ExperimentalFoundationApi
@@ -293,7 +294,7 @@ private fun FilmographySection(
     // Titles removed with the card menu's Remove leave the filmography at once.
     val hidden by hiltViewModel<com.hereliesaz.illumera.ui.components.MediaActionsViewModel>()
         .hiddenIds.collectAsStateWithLifecycle()
-    val credits = remember(allCredits, hidden) { allCredits.filterNot { "tmdb:${it.tmdbId}" in hidden } }
+    val credits = remember(allCredits, hidden) { allCredits.filterNot { hidden.hidesId("tmdb:${it.tmdbId}") } }
     // Nothing to show: render nothing, so the empty row neither shows nor traps focus.
     if (credits.isEmpty()) return
     val density = LocalDensity.current

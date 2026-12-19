@@ -107,6 +107,13 @@ data class MediaActionTarget(
     }
 }
 
+/** What Trakt holds about one title, for the Details page: collection membership and the viewer's rating. */
+data class TraktTitleState(
+    val connected: Boolean = false,
+    val inCollection: Boolean = false,
+    val rating: Int? = null
+)
+
 data class MediaActionState(
     val inWatchlist: Boolean = false,
     val watched: Boolean = false,
@@ -166,6 +173,35 @@ class MediaActionsViewModel @Inject constructor(
             )
         }
     }
+
+    /** Trakt-backed state of [target] (not connected or no Trakt identity: [TraktTitleState] defaults). */
+    suspend fun traktTitleState(target: MediaActionTarget): TraktTitleState = withContext(Dispatchers.IO) {
+        val ownerProfileId = profileConfigurationManager.activeProfileId.value
+            ?: return@withContext TraktTitleState()
+        profileConfigurationManager.withActiveProfileRuntime(ownerProfileId) {
+            val resolved = resolveTarget(target)
+            if (!resolved.traktAvailable || !traktSyncManager.isTraktConnected()) {
+                TraktTitleState()
+            } else {
+                TraktTitleState(
+                    connected = true,
+                    inCollection = traktSyncManager.isInTraktCollection(resolved.canonicalId),
+                    rating = traktSyncManager.traktRatingFor(resolved.canonicalId, target.id, target.parentSeriesId)
+                )
+            }
+        }
+    }
+
+    /** Adds/removes the title in the Trakt collection (queued for retry); true once Trakt accepted it. */
+    suspend fun setTraktCollection(target: MediaActionTarget, inCollection: Boolean): Boolean =
+        withContext(Dispatchers.IO) {
+            val ownerProfileId = profileConfigurationManager.activeProfileId.value ?: return@withContext false
+            profileConfigurationManager.withActiveProfileRuntime(ownerProfileId) {
+                val resolved = resolveTarget(target)
+                resolved.traktAvailable &&
+                    traktIntegration.setInCollection(resolved.canonicalId, resolved.type, inCollection)
+            }
+        }
 
     fun toggleWatchlist(target: MediaActionTarget) {
         val ownerProfileId = profileConfigurationManager.activeProfileId.value ?: return
@@ -264,8 +300,19 @@ class MediaActionsViewModel @Inject constructor(
                     } catch (_: Exception) {
                         null
                     }
+                    // The IMDb alias too, so a title hidden from a TMDB rail (known as "tmdb:N")
+                    // also leaves the Home rows, which carry IMDb ids.
+                    val imdbAlias = tmdbId?.removePrefix("tmdb:")?.toIntOrNull()?.let { n ->
+                        try {
+                            tmdbService.tmdbToImdb(n, tmdbService.normalizeMediaType(resolved.type))
+                        } catch (cancelled: CancellationException) {
+                            throw cancelled
+                        } catch (_: Exception) {
+                            null
+                        }
+                    }
                     titleRemovalService.hide(
-                        ids + listOfNotNull(tmdbId?.removePrefix("tmdb:")?.let { "tmdb:$it" })
+                        ids + listOfNotNull(tmdbId?.removePrefix("tmdb:")?.let { "tmdb:$it" }, imdbAlias)
                     )
                 }
                 is RemoveContext.Custom -> Unit

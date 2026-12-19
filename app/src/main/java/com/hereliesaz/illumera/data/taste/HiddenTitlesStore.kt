@@ -37,10 +37,10 @@ class HiddenTitlesStore @Inject constructor(
         }
     }
 
-    /** Hides every id the title is known by. */
+    /** Hides every id the title is known by, plus each id's canonical forms (see [titleAliases]). */
     fun hide(ids: Collection<String>) {
         val profileId = profileConfigurationManager.activeProfileId.value ?: return
-        val updated = _ids.value + ids.filter { it.isNotBlank() }
+        val updated = _ids.value + ids.filter { it.isNotBlank() }.flatMap(::titleAliases)
         _ids.value = updated
         prefs.edit().putStringSet(key(profileId), updated).apply()
     }
@@ -51,6 +51,28 @@ class HiddenTitlesStore @Inject constructor(
     private fun key(profileId: Int) = "p$profileId"
 }
 
-/** Items whose id is not in [hidden]. */
+/**
+ * Every spelling a title id can take across screens: Home rows use IMDb ("tt1"), TMDB-sourced
+ * rails use "tmdb:N" (sometimes a bare number), and episodes carry season/episode suffixes
+ * ("tt1:1:2", "tmdb:5:1:2:0"). Always includes [id] itself.
+ */
+internal fun titleAliases(id: String): Set<String> {
+    if (id.isBlank()) return emptySet()
+    val out = linkedSetOf(id)
+    val parts = id.split(":")
+    val base = when {
+        parts.size >= 2 && parts[0] == "tmdb" -> "tmdb:${parts[1]}"
+        else -> parts[0]
+    }
+    if (base.isNotEmpty()) out += base
+    if (base.isNotEmpty() && base.all { it.isDigit() }) out += "tmdb:$base"
+    return out
+}
+
+/** True when any alias of [id] is in this hidden set (matches in both directions). */
+fun Set<String>.hidesId(id: String): Boolean =
+    isNotEmpty() && titleAliases(id).any { it in this }
+
+/** Items whose id (under any alias) is not in [hidden]. */
 fun <T> List<T>.withoutHidden(hidden: Set<String>, idOf: (T) -> String): List<T> =
-    if (hidden.isEmpty()) this else filterNot { idOf(it) in hidden }
+    if (hidden.isEmpty()) this else filterNot { hidden.hidesId(idOf(it)) }

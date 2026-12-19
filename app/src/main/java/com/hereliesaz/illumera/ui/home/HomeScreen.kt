@@ -1,5 +1,6 @@
 package com.hereliesaz.illumera.ui.home
 
+import com.hereliesaz.illumera.data.taste.dismissedAt
 import com.hereliesaz.illumera.ui.utils.CardImages
 import com.hereliesaz.illumera.ui.utils.ImagePrefetcher
 import com.hereliesaz.illumera.ui.utils.backdropDecodeSize
@@ -1389,7 +1390,7 @@ internal fun buildContinueWatchingItems(
         val chosen = entries.filter { isEpisodePlaybackId(it.id) }.maxByOrNull { it.lastWatched }
             ?: entries.maxByOrNull { it.lastWatched }
             ?: return@forEach
-        if ((dismissed[canonicalId] ?: Long.MIN_VALUE) >= chosen.lastWatched) return@forEach
+        if ((dismissed.dismissedAt(canonicalId) ?: Long.MIN_VALUE) >= chosen.lastWatched) return@forEach
         seriesIdsIncluded.add(canonicalId)
         result.add(chosen.lastWatched to MetaItem(
             id = canonicalId,
@@ -1403,7 +1404,7 @@ internal fun buildContinueWatchingItems(
     }
 
     movieById.values.forEach { entry ->
-        if ((dismissed[entry.id] ?: Long.MIN_VALUE) >= entry.lastWatched) return@forEach
+        if ((dismissed.dismissedAt(entry.id) ?: Long.MIN_VALUE) >= entry.lastWatched) return@forEach
         result.add(entry.lastWatched to MetaItem(
             id = entry.id,
             type = "movie",
@@ -1421,7 +1422,7 @@ internal fun buildContinueWatchingItems(
     for (nextUp in seriesNextUp) {
         // Already shown as in-progress, or a duplicate next-up row
         if (!seriesIdsIncluded.add(nextUp.seriesId)) continue
-        if ((dismissed[nextUp.seriesId] ?: Long.MIN_VALUE) >= nextUp.updatedAt) continue
+        if ((dismissed.dismissedAt(nextUp.seriesId) ?: Long.MIN_VALUE) >= nextUp.updatedAt) continue
 
         // Check if the next episode has aired (null = assume aired)
         val released = nextUp.nextReleased

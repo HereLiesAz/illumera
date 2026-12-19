@@ -1,5 +1,6 @@
 package com.hereliesaz.illumera
 
+import com.hereliesaz.illumera.data.taste.hidesId
 import android.content.Intent
 import android.net.Uri
 import android.os.Build
@@ -915,6 +916,8 @@ class MainActivity : ComponentActivity(), com.hereliesaz.illumera.ui.browser.InA
                         // Grid items. Title and config id travel in GridKey; the items stay in
                         // memory here (MetaItem isn't saveable).
                         var gridViewItems by remember { mutableStateOf<List<MetaItem>>(emptyList()) }
+                        // The main screen the open grid came from ("home", "movies", "series"): Hide Watched defaults to on only for Home.
+                        var gridSourceTab by remember { mutableStateOf("home") }
 
                         // Focus Traffic Control
                         val drawerRequesters = remember { NavDestination.entries.associateWith { FocusRequester() } }
@@ -1007,6 +1010,7 @@ class MainActivity : ComponentActivity(), com.hereliesaz.illumera.ui.browser.InA
                                     onMovieClick = openDetailsFor,
                                     onViewMore = { title, items, configId ->
                                         gridViewItems = items
+                                        gridSourceTab = tab
                                         BackStackOps.openGrid(backStack, title, configId)
                                     }
                                 )
@@ -1074,6 +1078,7 @@ class MainActivity : ComponentActivity(), com.hereliesaz.illumera.ui.browser.InA
                                     onMovieClick = openDetailsFor,
                                     onViewMore = { title, items ->
                                         gridViewItems = items
+                                        gridSourceTab = "search"
                                         BackStackOps.openGrid(backStack, title, "")
                                     },
                                     entryRequester = searchEntryRequester,
@@ -1151,7 +1156,16 @@ class MainActivity : ComponentActivity(), com.hereliesaz.illumera.ui.browser.InA
                                     com.hereliesaz.illumera.ui.home.buildContinueWatchingItems(
                                         vmState.history, vmState.seriesNextUp, vmState.dismissedContinueWatching
                                     )
-                                } else gridViewItems.filterNot { it.id in vmState.dislikedIds }
+                                } else gridViewItems.filterNot { vmState.dislikedIds.hidesId(it.id) }
+                            }
+                            val gridHideOverrides by gridVm.hideWatchedRows.collectAsState()
+                            val gridEyeShown = gridViewConfigId.isNotEmpty() &&
+                                gridViewTitle != "Continue Watching" && gridSourceTab != "search"
+                            val gridWatchedFilter = remember(gridHideOverrides, gridSourceTab, gridEyeShown, gridVm) {
+                                if (!gridEyeShown) null
+                                else com.hereliesaz.illumera.ui.home.RowWatchedFilter(
+                                    gridHideOverrides, gridSourceTab == "home", gridVm::setRowHideWatched
+                                )
                             }
                             GridViewScreen(
                                 title = gridViewTitle,
@@ -1166,7 +1180,10 @@ class MainActivity : ComponentActivity(), com.hereliesaz.illumera.ui.browser.InA
                                 watchedIds = gridVm.state.collectAsState().value.watchedIds,
                                 externalEntryRequester = gridEntryRequester,
                                 sortable = gridViewConfigId.startsWith("streaming:"),
-                                originalKeys = originalKeys
+                                originalKeys = originalKeys,
+                                // Hide Watched eye, shared with the rows' per-row choice (by config id).
+                                watchedFilter = gridWatchedFilter,
+                                watchedRowId = gridViewConfigId.takeIf { gridEyeShown }
                             )
                             // Sync gridViewItems when ViewModel state updates (after loadMoreItems)
                             LaunchedEffect(vmState.rows) {

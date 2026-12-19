@@ -107,6 +107,25 @@ class TraktIntegrationTest {
     }
 
     @Test
+    fun queuedPlaybackDeleteIsRetriedByDrainAndClearedOnSuccess() = runTest {
+        pending.mark(1, TraktPendingChangeStore.Kind.PLAYBACK_DELETE, "tt1:1:2", "playback", TraktPendingChangeStore.Op.REMOVE)
+        coEvery { sync.retryPlaybackDelete("tt1:1:2") } returns false andThen true
+
+        integration.drainPending()
+        assertEquals(1, pending.pending(1, TraktPendingChangeStore.Kind.PLAYBACK_DELETE).size)
+
+        integration.drainPending()
+        assertTrue(pending.pending(1).isEmpty())
+    }
+
+    @Test
+    fun playbackDeleteQueueIsClearedWithTheRestOnDisconnect() {
+        pending.mark(1, TraktPendingChangeStore.Kind.PLAYBACK_DELETE, "tt1", "playback", TraktPendingChangeStore.Op.REMOVE)
+        integration.clearDerivedState(1)
+        assertTrue(pending.pending(1).isEmpty())
+    }
+
+    @Test
     fun nothingIsQueuedWhenTraktIsNotConnected() = runTest {
         every { auth.getAccessToken() } returns null
         assertFalse(integration.setHiddenFromRecommendations("tt1", "movie", true))

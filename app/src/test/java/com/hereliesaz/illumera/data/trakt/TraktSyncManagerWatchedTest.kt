@@ -52,7 +52,7 @@ class TraktSyncManagerWatchedTest {
         outbox = TraktHistoryOutbox(context)
         manager = TraktSyncManager(
             api, auth, dao, profiles, TraktWatchlistPendingStore(context), outbox, mockk(relaxed = true),
-            mockk(relaxed = true), mockk(relaxed = true)
+            mockk(relaxed = true), mockk(relaxed = true), TraktPendingChangeStore(context)
         )
         coEvery { dao.getAllWatchHistoryOnce() } returns listOf(watchedLocal)
         coEvery { dao.getSeriesNextUp(any(), any()) } returns null

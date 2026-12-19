@@ -41,7 +41,7 @@ class ContinueWatchingDismissals @Inject constructor(
     fun dismiss(ids: Collection<String>, at: Long = System.currentTimeMillis()) {
         val profileId = profileConfigurationManager.activeProfileId.value ?: return
         val updated = _dismissed.value.toMutableMap()
-        ids.filter { it.isNotBlank() }.forEach { updated[it] = at }
+        ids.filter { it.isNotBlank() }.flatMap(::titleAliases).forEach { updated[it] = at }
         _dismissed.value = updated
         prefs.edit().putStringSet(key(profileId), updated.map { "${it.value}|${it.key}" }.toSet()).apply()
     }
@@ -54,3 +54,7 @@ class ContinueWatchingDismissals @Inject constructor(
 
     private fun key(profileId: Int) = "p$profileId"
 }
+
+/** When [id] was dismissed, under any of its spellings (IMDb, "tmdb:N", episode-suffixed); null if never. */
+fun Map<String, Long>.dismissedAt(id: String): Long? =
+    if (isEmpty()) null else titleAliases(id).mapNotNull { this[it] }.maxOrNull()

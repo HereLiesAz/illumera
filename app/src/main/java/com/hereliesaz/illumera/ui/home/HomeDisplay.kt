@@ -1,5 +1,6 @@
 package com.hereliesaz.illumera.ui.home
 
+import com.hereliesaz.illumera.data.taste.hidesId
 import com.hereliesaz.illumera.domain.CategoryRow
 import com.hereliesaz.illumera.domain.DashboardTab
 import com.hereliesaz.illumera.domain.HomeRowItem
@@ -80,11 +81,11 @@ internal fun withoutDisliked(state: HomeViewModel.HomeState): HomeViewModel.Home
     val disliked = state.dislikedIds
     if (disliked.isEmpty()) return state
     return state.copy(
-        rows = state.rows.map { row -> row.copy(items = row.items.filterNot { it.id in disliked }) },
+        rows = state.rows.map { row -> row.copy(items = row.items.filterNot { disliked.hidesId(it.id) }) },
         mixedRows = state.mixedRows.map { row ->
-            if (row is CategoryRow) row.copy(items = row.items.filterNot { it.id in disliked }) else row
+            if (row is CategoryRow) row.copy(items = row.items.filterNot { disliked.hidesId(it.id) }) else row
         },
-        heroRow = state.heroRow?.let { row -> row.copy(items = row.items.filterNot { it.id in disliked }) }
+        heroRow = state.heroRow?.let { row -> row.copy(items = row.items.filterNot { disliked.hidesId(it.id) }) }
     )
 }
 

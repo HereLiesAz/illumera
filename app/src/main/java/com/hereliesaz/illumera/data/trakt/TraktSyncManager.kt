@@ -39,7 +39,9 @@ class TraktSyncManager @Inject constructor(
     private val addonEvents: com.hereliesaz.illumera.data.repository.AddonEventDispatcher,
     // Ratings, hidden items and history dates for recommendations (see TraktSignalSyncer).
     private val signalSyncer: TraktSignalSyncer,
-    private val signalStore: com.hereliesaz.illumera.data.recommend.TraktSignalStore
+    private val signalStore: com.hereliesaz.illumera.data.recommend.TraktSignalStore,
+    // Durable retry queue for playback deletions Trakt has not confirmed.
+    private val pendingChanges: TraktPendingChangeStore
 ) {
     companion object {
         private const val TAG = "TraktSyncManager"
@@ -445,6 +447,12 @@ class TraktSyncManager @Inject constructor(
      * profile; checkAndSync refreshes it when Trakt reports collection activity.
      * Returns false when not connected or Trakt can't be reached.
      */
+    /** True when a Trakt account is signed in (an access token exists). */
+    fun isTraktConnected(): Boolean = traktAuthManager.getAccessToken() != null
+
+    /** The viewer's Trakt rating (1-10) for the title any of [ids] names, from the synced signal store. */
+    fun traktRatingFor(vararg ids: String?): Int? = signalStore.signals.value.find(*ids)?.rating
+
     suspend fun isInTraktCollection(id: String): Boolean {
         if (traktAuthManager.getAccessToken() == null) return false
         val activeProfile = profileId ?: return false
@@ -1095,24 +1103,40 @@ class TraktSyncManager @Inject constructor(
     }
 
     /**
-     * Delete a playback item from Trakt by finding its Trakt playback ID.
-     * Called when user clears progress in Lumera.
+     * Deletes the Trakt playback entry for [localId]. Returns true when Trakt no longer holds it
+     * (deleted, or nothing to delete) and false when the attempt failed; a failure stays queued
+     * ([TraktPendingChangeStore.Kind.PLAYBACK_DELETE]) and [TraktIntegration.drainPending] retries it.
      */
-    /**
-     * Delete playback items from Trakt. Uses pendingDeletes to prevent
-     * the sync poll from re-adding them during the delete operation. (Fix 5)
-     */
-    suspend fun deletePlaybackFromTrakt(localId: String) {
-        if (traktAuthManager.getAccessToken() == null) return
+    suspend fun deletePlaybackFromTrakt(localId: String): Boolean {
+        if (traktAuthManager.getAccessToken() == null) return true
         val normalizedId = normalizePlaybackId(localId)
+        val profile = profileId
+        if (profile != null) {
+            pendingChanges.mark(
+                profile, TraktPendingChangeStore.Kind.PLAYBACK_DELETE, normalizedId, "playback",
+                TraktPendingChangeStore.Op.REMOVE
+            )
+        }
+        val ok = deletePlaybackOnce(localId, normalizedId)
+        if (ok && profile != null) {
+            pendingChanges.clear(profile, TraktPendingChangeStore.Kind.PLAYBACK_DELETE, normalizedId)
+        }
+        return ok
+    }
+
+    /** Retry entry point for the drain: re-runs a queued playback deletion. */
+    suspend fun retryPlaybackDelete(localId: String): Boolean =
+        deletePlaybackOnce(localId, normalizePlaybackId(localId))
+
+    private suspend fun deletePlaybackOnce(localId: String, normalizedId: String): Boolean {
         pendingDeletes.add(normalizedId)
         pendingDeletes.add(localId)
-        withContext(Dispatchers.IO) {
+        return withContext(Dispatchers.IO) {
             try {
                 val response = traktSyncApi.getPlaybackProgress()
-                if (!response.isSuccessful) return@withContext
-                val items = response.body() ?: return@withContext
-
+                if (!response.isSuccessful) return@withContext false
+                val items = response.body() ?: return@withContext false
+                var allOk = true
                 for (item in items) {
                     val traktId = when (item.type) {
                         "movie" -> localIdFor(item.movie?.ids)
@@ -1128,12 +1152,16 @@ class TraktSyncManager @Inject constructor(
                         val playbackId = item.id ?: continue
                         val deleteResponse = traktSyncApi.deletePlaybackItem(playbackId)
                         Log.d(TAG, "Deleted playback $playbackId from Trakt: ${deleteResponse.code()}")
+                        // 404 = already gone.
+                        if (!deleteResponse.isSuccessful && deleteResponse.code() != 404) allOk = false
                     }
                 }
+                allOk
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (e: Exception) {
                 com.hereliesaz.illumera.crash.AppErrors.w(TAG, "Failed to delete playback from Trakt", e)
+                false
             } finally {
                 pendingDeletes.remove(normalizedId)
                 pendingDeletes.remove(localId)
