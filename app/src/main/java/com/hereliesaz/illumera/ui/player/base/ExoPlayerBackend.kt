@@ -690,6 +690,11 @@ class ExoPlayerBackend(
                 isBuffering = true,
                 hasRenderedFirstFrame = false,
                 isEnded = false,
+                // The previous episode's playhead must not survive into this one: at its end it
+                // reads as "near completion", starts the autoplay countdown and skips this episode.
+                positionMs = 0L,
+                durationMs = 0L,
+                isPlaying = false,
                 errorMessage = null
             )
         }
