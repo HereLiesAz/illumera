@@ -12,9 +12,12 @@ import retrofit2.Response
 object TraktRateLimiter {
     private const val MAX_RETRIES = 2
 
-    /** [pause] is injectable so JVM tests don't really wait. */
+    /**
+     * [pause] is injectable so JVM tests don't really wait. It is nullable rather than defaulted
+     * to `{ delay(it) }`: that default crashes the Kotlin release backend (AddContinuationLowering).
+     */
     suspend fun <T> withRetry(
-        pause: suspend (Long) -> Unit = { delay(it) },
+        pause: (suspend (Long) -> Unit)? = null,
         block: suspend () -> Response<T>
     ): Response<T> {
         var attempt = 0
@@ -22,7 +25,8 @@ object TraktRateLimiter {
             val response = block()
             if (response.code() != 429 || attempt >= MAX_RETRIES) return response
             val retryAfterSec = response.headers()["Retry-After"]?.trim()?.toLongOrNull() ?: 1L
-            pause(retryAfterSec.coerceIn(1L, 30L) * 1000L)
+            val waitMs = retryAfterSec.coerceIn(1L, 30L) * 1000L
+            if (pause != null) pause(waitMs) else delay(waitMs)
             attempt++
         }
     }
