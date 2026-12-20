@@ -682,22 +682,7 @@ class ExoPlayerBackend(
         webPagesTried.clear()
 
         // Emit loading state immediately so Compose can render the spinner
-        _uiState.update {
-            it.copy(
-                // Not ready until the new media is: a stale READY with the previous
-                // source's duration would be judged as this source's.
-                isReady = false,
-                isBuffering = true,
-                hasRenderedFirstFrame = false,
-                isEnded = false,
-                // The previous episode's playhead must not survive into this one: at its end it
-                // reads as "near completion", starts the autoplay countdown and skips this episode.
-                positionMs = 0L,
-                durationMs = 0L,
-                isPlaying = false,
-                errorMessage = null
-            )
-        }
+        _uiState.update { it.resetForNewLoad() }
 
         // Run all normalization and preparation in a coroutine to avoid blocking the main thread
         scope.launch {
