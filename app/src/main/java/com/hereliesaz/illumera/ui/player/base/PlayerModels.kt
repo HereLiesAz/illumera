@@ -143,3 +143,20 @@ data class PlayerUiState(
     val isEnded: Boolean = false,
     val errorMessage: String? = null
 )
+
+/**
+ * The state a new load starts from. The previous media's playhead must not survive: at its end it
+ * reads as "near completion", starts the autoplay countdown and skips the episode being loaded.
+ */
+internal fun PlayerUiState.resetForNewLoad(): PlayerUiState = copy(
+    // Not ready until the new media is: a stale READY with the previous source's duration
+    // would be judged as this source's.
+    isReady = false,
+    isBuffering = true,
+    hasRenderedFirstFrame = false,
+    isEnded = false,
+    positionMs = 0L,
+    durationMs = 0L,
+    isPlaying = false,
+    errorMessage = null
+)
