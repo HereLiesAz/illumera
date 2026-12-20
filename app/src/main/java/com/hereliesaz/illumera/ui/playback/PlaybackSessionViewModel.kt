@@ -31,6 +31,7 @@ import com.hereliesaz.illumera.domain.canonicalEpisodeStreamId
 import com.hereliesaz.illumera.domain.findNextEpisode
 import com.hereliesaz.illumera.ui.player.PlaybackDurationStatus
 import com.hereliesaz.illumera.ui.player.PlayerSessionResult
+import com.hereliesaz.illumera.ui.player.base.PlayerInfo
 import com.hereliesaz.illumera.ui.player.base.PlayerSourceOption
 import com.hereliesaz.illumera.ui.player.base.PlayerSubtitleSource
 import dagger.hilt.android.lifecycle.HiltViewModel
@@ -46,6 +47,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import javax.inject.Inject
 import javax.inject.Provider
 import kotlin.properties.ReadWriteProperty
@@ -53,10 +55,21 @@ import kotlin.reflect.KProperty
 
 // Addons type shows as "series", "tv" or "anime"; any of them with an episode list has a next episode.
 internal val SERIES_PLAYBACK_TYPES = setOf("series", "tv", "anime", "episode")
+/** How long an episode that ended with no episode list waits for a recovery before giving up. */
+internal const val EPISODE_RECOVERY_WAIT_MS = 8_000L
 // A next-episode hand-off that hasn't started playback by then is reported and falls back to the source list.
 internal const val AUTOPLAY_STALL_MS = 45_000L
+/** Pause before the one retry of an empty stream search during a hand-off. */
+internal const val AUTOPLAY_EMPTY_RETRY_MS = 1_500L
 // Once the next episode is opened: time allowed for its first frame (torrents start slowly).
 internal const val AUTOPLAY_FIRST_FRAME_MS = 60_000L
+// A direct link that draws nothing in this long is dead; the next source gets its turn.
+internal const val AUTOPLAY_FIRST_FRAME_DIRECT_MS = 20_000L
+
+/** First-frame timeout for a hand-off opening [url]: magnets start slowly, direct links don't. */
+internal fun autoplayFirstFrameTimeoutMs(url: String?): Long =
+    if (url?.startsWith("magnet:", ignoreCase = true) == true) AUTOPLAY_FIRST_FRAME_MS
+    else AUTOPLAY_FIRST_FRAME_DIRECT_MS
 
 /** How long a magnet sent to the debrid service may take to become playable before the local torrent takes over. */
 internal const val DEBRID_RESOLVE_WAIT_SECONDS = 120
@@ -113,7 +126,9 @@ data class PlaybackOrigin(
     val showId: String,
     val title: String,
     val poster: String,
-    val logo: String
+    val logo: String,
+    /** What the player's info panel shows about the title; null when the page has nothing yet. */
+    val info: PlayerInfo? = null
 )
 
 /**
@@ -199,6 +214,10 @@ class PlaybackSessionViewModel @Inject constructor(
     internal var pendingSourceSelection by mutableStateOf<PendingSourceSelection?>(null)
     var showPlayerChoiceDialog by mutableStateOf(false)
     var currentEpisodeList by mutableStateOf<List<MetaVideo>>(emptyList())
+
+    /** What the player's info panel shows about the playing title (not saved; rebuilt per play). */
+    var playbackInfo by mutableStateOf<PlayerInfo?>(null)
+        private set
     private var episodeListRecoveryJob: Job? = null
     private var recoveredEpisodeAddonBaseUrl: String? = null
 
@@ -240,6 +259,31 @@ class PlaybackSessionViewModel @Inject constructor(
                 throw cancelled
             } catch (error: Exception) {
                 android.util.Log.w("PlaybackSession", "Episode list recovery unavailable", error)
+            }
+        }
+    }
+
+    /** Retries a missing episode list (a failed recovery leaves it empty); no-op while one runs. */
+    fun retryEpisodeListRecovery() {
+        if (episodeListRecoveryJob?.isActive == true) return
+        recoverEpisodeListIfMissing()
+    }
+
+    /**
+     * An episode ended with no episode list (recovery failed or still running): retry it once
+     * and, when a next episode turns up, continue into it rather than ending the session.
+     */
+    fun completeWithEpisodeRecovery(result: PlayerSessionResult, profile: ProfileEntity?) {
+        viewModelScope.launch {
+            if (isSeriesPlayback && !isQueueSingleEpisode && currentEpisodeList.isEmpty()) {
+                if (episodeListRecoveryJob?.isActive != true) recoverEpisodeListIfMissing()
+                episodeListRecoveryJob?.let { withTimeoutOrNull(EPISODE_RECOVERY_WAIT_MS) { it.join() } }
+            }
+            val next = nextEpisode()
+            if (next != null && autoplayNextEnabled(profile?.autoplayNextEpisode == true)) {
+                autoplayNextEpisode(next, null, profile)
+            } else {
+                end(result, profile, advanceQueue = true)
             }
         }
     }
@@ -328,7 +372,19 @@ class PlaybackSessionViewModel @Inject constructor(
         resumeHintOwner = null
     }
 
+    /**
+     * Details loads its TMDB enrichment (release date, cast, overview) in the background, so a
+     * playback started before it arrived has a thinner info panel. The page that owns the playing
+     * title ([ownerTag]) hands over its richer info here; any other page's is ignored.
+     */
+    fun refreshPlaybackInfo(ownerTag: String, info: PlayerInfo?) {
+        if (info == null || playbackOwnerTag != ownerTag) return
+        val merged = info.copy(title = playbackInfo?.title?.takeIf { it.isNotBlank() } ?: info.title)
+        if (playbackInfo != merged) playbackInfo = merged
+    }
+
     private fun adoptOrigin(origin: PlaybackOrigin?) {
+        playbackInfo = origin?.info
         playbackOwnerTag = origin?.ownerTag
         playbackSeriesId = origin?.showId.orEmpty()
         playbackSeriesTitle = origin?.title.orEmpty()
@@ -631,10 +687,16 @@ class PlaybackSessionViewModel @Inject constructor(
         episodes: List<MetaVideo>,
         replayFromBeginning: Boolean = false,
         playerPreference: String?,
-        persistProfileState: suspend () -> Unit
+        persistProfileState: suspend () -> Unit,
+        queueAutoPlayId: String? = null
     ) {
         forgetDebridAttempts()
-        queuePlaybackActive = queueStartPending
+        // The pending flag survives Details pages the queue opened; a manual play of some other
+        // title or episode from one of them is not the queue's, so it must not inherit it.
+        // null: the caller doesn't say (unrestricted); blank: its page wasn't opened by the queue.
+        queuePlaybackActive = queueStartPending && (queueAutoPlayId == null ||
+            (queueAutoPlayId.isNotBlank() &&
+                (playbackId == queueAutoPlayId || playbackId.startsWith("$queueAutoPlayId:"))))
         if (!queuePlaybackActive) queueWholeShowActive = false
         queueStartPending = false
         // Queue advances keep the title out of the personal rows' seeds; a manual play restores it.
@@ -703,6 +765,8 @@ class PlaybackSessionViewModel @Inject constructor(
         selectedPlayerSources = emptyList()
         pendingSourceSelection = null
         adoptOrigin(null)
+        // A debrid library file has no catalog id to look metadata up by; its name still gets the panel.
+        playbackInfo = PlayerInfo(title = title)
         selectedPlaybackId = "debrid_$id"
         selectedPlaybackType = "movie"
         selectedPlaybackTitle = title
@@ -803,6 +867,9 @@ class PlaybackSessionViewModel @Inject constructor(
         val switchGeneration = episodeSwitchGeneration
         var switchStep = "finding sources"
         var fetchedStreams: List<Stream>? = null
+        // Set once the addons have answered: past it the job is local work, so a stall report
+        // shows what was fetched and leaves the job running rather than discarding it.
+        var networkDone = false
         if (willAutoResolve) playbackStatus = "Next episode · finding sources for $nextPlaybackTitle"
         fun showSourceList() {
             playbackStatus = null
@@ -825,18 +892,28 @@ class PlaybackSessionViewModel @Inject constructor(
                     "Autoplay",
                     "Next episode didn't start within ${AUTOPLAY_STALL_MS / 1000}s; stopped at: $switchStep"
                 )
-                episodeSwitchJob?.cancel()
+                if (!networkDone) episodeSwitchJob?.cancel()
                 showSourceList()
             }
         }
 
         episodeSwitchJob = viewModelScope.launch {
             try {
-                val rawStreams = requestOrFallback(emptyList()) { addonRepository.getStreams(
+                suspend fun fetchStreams() = requestOrFallback(emptyList()) { addonRepository.getStreams(
                     "series", nextStreamId,
                     preferredAddonBaseUrl = recoveredEpisodeAddonBaseUrl,
                     preferredAddonRequestId = nextEpisode.id
                 ) }
+                // One retry on an empty answer: addons often time out right after the previous
+                // episode's request, and an empty list would strand the hand-off on a picker.
+                var rawStreams = fetchStreams()
+                if (rawStreams.isEmpty()) {
+                    switchStep = "retrying the source search"
+                    delay(AUTOPLAY_EMPTY_RETRY_MS)
+                    rawStreams = fetchStreams()
+                }
+                networkDone = true
+                fetchedStreams = rawStreams
                 // Subtitles are fetched once the episode is playing (refineSubtitlesInBackground).
                 val addonSubs = emptyList<AddonSubtitle>()
                 switchStep = "ranking ${rawStreams.size} sources"
@@ -849,7 +926,9 @@ class PlaybackSessionViewModel @Inject constructor(
                 val watched = currentStream
                 val streams = ranked.filterNot { isSameFile(it, watched, watchedUrl) }
                 // Never offer the just-watched file again, even after an autoplay timeout.
-                fetchedStreams = streams
+                // Autoplay never reopens the watched file, but the picker must not be empty when
+                // the addons did answer: fall back to the ranked list, then the raw one.
+                fetchedStreams = streams.ifEmpty { ranked.ifEmpty { rawStreams } }
                 if (streams.size < ranked.size) {
                     // Expected behavior, not a fault: logged, never filed.
                     android.util.Log.i("Autoplay", "Skipped ${ranked.size - streams.size} source(s) for $nextPlaybackTitle that point at the episode just watched")
@@ -863,7 +942,7 @@ class PlaybackSessionViewModel @Inject constructor(
                         playbackId = nextPlaybackId,
                         playbackTitle = nextPlaybackTitle,
                         streamRequestId = nextStreamId,
-                        streams = emptyList(),
+                        streams = fetchedStreams.orEmpty(),
                         addonSubs = emptyList(),
                         playerCurrentSourceUrl = playerCurrentSourceUrl
                     )
@@ -875,7 +954,7 @@ class PlaybackSessionViewModel @Inject constructor(
                 )
                 // Priority 2: Remembered source
                 val rememberSource = profile?.rememberSourceSelection ?: true
-                val preferred = if (rememberSource) sourceSelectionStore.findPreferredStream(nextPlaybackId, streams) else null
+                val preferred = if (rememberSource) sourceSelectionStore.findPreferredStream(nextPlaybackId, streams, exactOnly = true) else null
                 // Priority 3: First playable (autoplay or autoSelectSource)
                 val adaptive = profile?.sourceSortingEnabled == true && (autoplay || autoSelect) &&
                     streamSortingService.hasStartupHistory()
@@ -917,7 +996,7 @@ class PlaybackSessionViewModel @Inject constructor(
                     var watchedUrl = nextUrl
                     var watchedSourceId = playerSourceId(streamToPlay) ?: nextUrl
                     while (true) {
-                        delay(AUTOPLAY_FIRST_FRAME_MS)
+                        delay(autoplayFirstFrameTimeoutMs(watchedUrl))
                         if (episodeSwitchGeneration != switchGeneration ||
                             awaitingFirstFrameId != nextPlaybackId ||
                             selectedPlaybackId != nextPlaybackId
@@ -938,7 +1017,7 @@ class PlaybackSessionViewModel @Inject constructor(
                         AppErrors.e(
                             "Autoplay",
                             "Next episode opened ($openedKind from $openedFrom) but drew no frame in " +
-                                "${AUTOPLAY_FIRST_FRAME_MS / 1000}s; url set: ${selectedVideoUrl.isNotBlank()}, " +
+                                "${autoplayFirstFrameTimeoutMs(watchedUrl) / 1000}s; url set: ${selectedVideoUrl.isNotBlank()}, " +
                                 "torrent: ${torrentProgress?.status ?: "none"}"
                         )
                         val nextAttempt = sourceAttempts.firstNotNullOfOrNull { candidate ->

@@ -69,6 +69,8 @@ import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Remove
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Info
+import androidx.compose.material.icons.outlined.Info as InfoOutlined
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.ui.res.painterResource
 import com.hereliesaz.illumera.R
@@ -79,6 +81,7 @@ import com.hereliesaz.illumera.data.model.debrid.DebridSourceStatus
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -123,6 +126,7 @@ import com.hereliesaz.illumera.ui.details.GlassSidebar
 import com.hereliesaz.illumera.ui.details.GlassSidebarScaffold
 import com.hereliesaz.illumera.ui.details.SidebarState
 import com.hereliesaz.illumera.ui.util.touchClick
+import com.hereliesaz.illumera.ui.components.ButtonEmphasis
 import com.hereliesaz.illumera.ui.components.buttonColors
 import java.text.Collator
 import java.util.Locale
@@ -220,6 +224,11 @@ fun BasePlayerScaffold(
     /** What the app is doing around playback (source fallback, debrid wait); keeps the loading overlay up. */
     playbackStatus: String? = null,
     isTrailer: Boolean = false,
+    /** What the info panel says about the playing title; null hides the Info button. */
+    playerInfo: PlayerInfo? = null,
+    /** Whether the info panel shows with the controls: one setting for every video. */
+    infoPanelEnabled: Boolean = false,
+    onInfoPanelEnabledChange: ((Boolean) -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val uiState by playbackController.uiState.collectAsStateWithLifecycle()
@@ -355,7 +364,9 @@ fun BasePlayerScaffold(
     val hasError = !uiState.errorMessage.isNullOrBlank()
 
     // --- Autoplay next episode (reset when playback controller changes, i.e. new episode) ---
-    var autoplayCancelled by remember(playbackController) { mutableStateOf(false) }
+    // Reset only when the episode changes (controller or playback id), so Back/dismissing a
+    // hand-off keeps autoplay from re-firing for the same episode.
+    var autoplayCancelled by remember(playbackController, currentPlaybackId) { mutableStateOf(false) }
     var countdownSeconds by remember(playbackController) { mutableIntStateOf(10) }
     var countdownActive by remember(playbackController) { mutableStateOf(false) }
     // Countdown-expiry, STATE_ENDED and the manual "next episode" buttons can all fire
@@ -374,14 +385,28 @@ fun BasePlayerScaffold(
         }
     }
 
+    // A hand-off the session never took up (its handler found no next episode, or the sources
+    // call failed before any loading state showed) must not leave the latch set for good.
+    var handOffAttempts by remember(playbackController) { mutableIntStateOf(0) }
+    val handOffInProgressNow by rememberUpdatedState(isEpisodeSwitchLoading || episodeSwitchSources != null)
+
     /** The single path to the next episode: latches [autoplayFired] and stops the countdown. */
     fun fireNext(): Boolean {
         if (autoplayFired) return false
         val handler = onAutoplayNextEpisode ?: return false
         autoplayFired = true
         countdownActive = false
+        handOffAttempts++
         handler(currentSourceUrl)
         return true
+    }
+
+    LaunchedEffect(handOffAttempts) {
+        if (handOffAttempts == 0) return@LaunchedEffect
+        delay(AUTOPLAY_HAND_OFF_TIMEOUT_MS)
+        if (autoplayLatchShouldReset(autoplayFired, handOffInProgressNow, handOffAttempts)) {
+            autoplayFired = false
+        }
     }
 
     val isNearCompletion = remember(uiState.positionMs, uiState.durationMs, skipSegmentInfo, autoplayThresholdMode, autoplayThresholdPercent, autoplayThresholdSeconds, hasError) {
@@ -438,7 +463,8 @@ fun BasePlayerScaffold(
         if (shouldShowNextEpisode) {
             countdownSeconds = 10
             countdownActive = true
-            autoplayFired = false
+            // A hand-off already under way keeps its latch; clearing it let a second fire through.
+            if (!handOffInProgressNow) autoplayFired = false
         } else {
             countdownActive = false
         }
@@ -463,11 +489,44 @@ fun BasePlayerScaffold(
 
     // The episode ended: autoplay goes on even if the countdown never started (IntroDB-only
     // mode without an outro, unknown duration), as long as the viewer didn't cancel it.
-    LaunchedEffect(uiState.isEnded) {
-        if (uiState.isEnded && autoplayEnabled && nextEpisodeInfo != null && !hasError &&
-            !autoplayCancelled && !autoplayFired
+    LaunchedEffect(
+        uiState.isEnded, autoplayFired, nextEpisodeInfo != null, autoplayEnabled, autoplayCancelled, hasError
+    ) {
+        if (uiState.isEnded &&
+            autoplayMayFire(autoplayEnabled, nextEpisodeInfo != null, autoplayCancelled, autoplayFired, hasError)
         ) {
             fireNext()
+        }
+    }
+
+    // The player sometimes never reports ENDED at the very end (a last chunk that never arrives, a
+    // stuck buffer): treat a playhead at the end, or buffering for long inside the end window, as
+    // the end so the next episode doesn't wait on a signal that won't come.
+    var bufferingSinceMs by remember(playbackController) { mutableLongStateOf(0L) }
+    LaunchedEffect(uiState.isBuffering) {
+        bufferingSinceMs = if (uiState.isBuffering) android.os.SystemClock.elapsedRealtime() else 0L
+    }
+    LaunchedEffect(
+        playbackController, uiState.isEnded, uiState.isBuffering, autoplayFired, nextEpisodeInfo != null,
+        autoplayEnabled, autoplayCancelled, hasError, uiState.durationMs
+    ) {
+        if (uiState.isEnded || uiState.durationMs <= 0L ||
+            !autoplayMayFire(autoplayEnabled, nextEpisodeInfo != null, autoplayCancelled, autoplayFired, hasError)
+        ) return@LaunchedEffect
+        val progress = PositionProgressTracker()
+        while (true) {
+            delay(1_000L)
+            val now = android.os.SystemClock.elapsedRealtime()
+            val buffering = if (uiState.isBuffering && bufferingSinceMs > 0L) now - bufferingSinceMs else 0L
+            val noProgress = progress.poll(uiState.positionMs, now)
+            if (isEndWindowStalled(
+                    uiState.positionMs, uiState.durationMs, uiState.isPlaying, uiState.playWhenReady,
+                    uiState.isBuffering, buffering, noProgress
+                )
+            ) {
+                fireNext()
+                return@LaunchedEffect
+            }
         }
     }
 
@@ -523,6 +582,28 @@ fun BasePlayerScaffold(
         )
     }
     val panelOpen = activePanel != PlayerPanel.NONE
+
+    // --- Info panel: what is playing, over the video while the controls show ---
+    val infoPanelFocusRequester = remember { FocusRequester() }
+    var infoPanelFocused by remember { mutableStateOf(false) }
+    var infoPageIndex by remember(currentPlaybackId) { mutableIntStateOf(0) }
+    val currentEpisode = remember(episodes, currentPlaybackId, mediaType) {
+        val parts = currentPlaybackId?.split(':').orEmpty()
+        val season = parts.getOrNull(parts.size - 2)?.toIntOrNull()
+        val number = parts.lastOrNull()?.toIntOrNull()
+        if (mediaType == "movie" || season == null || number == null) null
+        else episodes.firstOrNull { it.season == season && it.episode == number }
+    }
+    val infoPages = remember(playerInfo, currentEpisode) {
+        playerInfo?.let { buildInfoPages(it, currentEpisode) }.orEmpty()
+    }
+    val showInfoControl = !isTrailer && playerInfo != null && onInfoPanelEnabledChange != null
+    val infoPanelVisible = showInfoControl && infoPanelEnabled && infoPages.isNotEmpty() &&
+        showControls && !panelOpen && !showSubtitleOffsetBar && !showSubtitleSizeBar &&
+        !showSubtitleDelayBar && !showSubtitleColorBar && uiState.errorMessage.isNullOrBlank()
+    LaunchedEffect(infoPanelVisible) {
+        if (!infoPanelVisible) infoPanelFocused = false
+    }
     val displayPositionMs = pendingPreviewSeekPosition ?: uiState.positionMs
     val isPlaybackIntended = uiState.playWhenReady
     val showLoadingOverlay = uiState.errorMessage.isNullOrBlank() &&
@@ -597,6 +678,8 @@ fun BasePlayerScaffold(
     fun handleBackAction() {
         when {
             episodeSwitchSources != null || isEpisodeSwitchLoading -> {
+                autoplayCancelled = true
+                countdownActive = false
                 onEpisodeSwitchDismissed?.invoke()
                 activePanel = PlayerPanel.EPISODES
                 showControls = true
@@ -701,7 +784,9 @@ fun BasePlayerScaffold(
 
     val episodeSwitchOpen = episodeSwitchSources != null || isEpisodeSwitchLoading
 
-    LaunchedEffect(showControls, isPlaybackIntended, panelOpen, showSubtitleOffsetBar, showSubtitleSizeBar, showSubtitleDelayBar, showSubtitleColorBar, hideControlsSignal, episodeSwitchOpen) {
+    LaunchedEffect(showControls, isPlaybackIntended, panelOpen, showSubtitleOffsetBar, showSubtitleSizeBar, showSubtitleDelayBar, showSubtitleColorBar, hideControlsSignal, episodeSwitchOpen, infoPanelFocused) {
+        // Reading the panel takes longer than the hide delay; Back is the way out of it.
+        if (infoPanelFocused) return@LaunchedEffect
         if (!showControls || !isPlaybackIntended || panelOpen || showSubtitleOffsetBar || showSubtitleSizeBar || showSubtitleDelayBar || showSubtitleColorBar) return@LaunchedEffect
         if (!uiState.errorMessage.isNullOrBlank()) return@LaunchedEffect
         if (episodeSwitchOpen) return@LaunchedEffect
@@ -1080,7 +1165,20 @@ fun BasePlayerScaffold(
                     markInteraction()
                     scheduleHideControls()
                 },
-                onExitPlayer = onBack
+                onExitPlayer = onBack,
+                showInfoControl = showInfoControl,
+                infoEnabled = infoPanelEnabled,
+                onToggleInfo = {
+                    markInteraction()
+                    onInfoPanelEnabledChange?.invoke(!infoPanelEnabled)
+                    scheduleHideControls()
+                },
+                infoPanelVisible = infoPanelVisible,
+                infoPages = infoPages,
+                infoPageIndex = infoPageIndex,
+                onInfoPageChange = { infoPageIndex = it },
+                infoPanelFocusRequester = infoPanelFocusRequester,
+                onInfoPanelFocusChange = { infoPanelFocused = it }
             )
         }
 
@@ -1171,6 +1269,8 @@ fun BasePlayerScaffold(
             title = episodeSwitchTitle ?: "",
             sources = episodeSwitchSources,
             onClose = {
+                autoplayCancelled = true
+                countdownActive = false
                 onEpisodeSwitchDismissed?.invoke()
                 activePanel = PlayerPanel.EPISODES
                 showControls = true
@@ -1566,7 +1666,16 @@ private fun PlayerControlsOverlay(
     onCycleStereo: () -> Unit = {},
     onShowSoundtrack: () -> Unit = {},
     onResetHideTimer: () -> Unit,
-    onExitPlayer: () -> Unit
+    onExitPlayer: () -> Unit,
+    showInfoControl: Boolean = false,
+    infoEnabled: Boolean = false,
+    onToggleInfo: () -> Unit = {},
+    infoPanelVisible: Boolean = false,
+    infoPages: List<InfoPage> = emptyList(),
+    infoPageIndex: Int = 0,
+    onInfoPageChange: (Int) -> Unit = {},
+    infoPanelFocusRequester: FocusRequester = remember { FocusRequester() },
+    onInfoPanelFocusChange: (Boolean) -> Unit = {}
 ) {
     Box(modifier = Modifier.fillMaxSize()) {
         Box(
@@ -1590,6 +1699,22 @@ private fun PlayerControlsOverlay(
                 )
         )
 
+        if (infoPanelVisible) {
+            PlayerInfoPanel(
+                pages = infoPages,
+                pageIndex = infoPageIndex,
+                onPageChange = onInfoPageChange,
+                focusRequester = infoPanelFocusRequester,
+                downFocusRequester = seekBarFocusRequester,
+                onInteraction = onResetHideTimer,
+                onFocusChange = onInfoPanelFocusChange,
+                modifier = Modifier
+                    .align(Alignment.BottomStart)
+                    .padding(start = 28.dp, bottom = 164.dp)
+                    .fillMaxWidth(0.55f)
+            )
+        }
+
         Column(
             modifier = Modifier
                 .fillMaxWidth()
@@ -1602,7 +1727,8 @@ private fun PlayerControlsOverlay(
                 onSeekBy = onSeekBy,
                 onFocused = onResetHideTimer,
                 focusRequester = seekBarFocusRequester,
-                downFocusRequester = playPauseFocusRequester
+                downFocusRequester = playPauseFocusRequester,
+                upFocusRequester = if (infoPanelVisible) infoPanelFocusRequester else null
             )
 
             Spacer(modifier = Modifier.height(12.dp))
@@ -1738,6 +1864,19 @@ private fun PlayerControlsOverlay(
                         buttonSize = 44.dp,
                         iconSize = 20.dp
                     )
+
+                    // Last in the row: shows or hides the info panel for every video.
+                    if (showInfoControl) {
+                        ControlButton(
+                            icon = if (infoEnabled) Icons.Filled.Info else Icons.Outlined.InfoOutlined,
+                            contentDescription = if (infoEnabled) "Hide info" else "Show info",
+                            onClick = onToggleInfo,
+                            onFocused = onResetHideTimer,
+                            buttonSize = 44.dp,
+                            iconSize = 18.dp,
+                            active = infoEnabled
+                        )
+                    }
                 }
 
                 Text(
@@ -1760,11 +1899,16 @@ private fun ControlButton(
     upFocusRequester: FocusRequester? = null,
     downFocusRequester: FocusRequester? = null,
     buttonSize: Dp = 40.dp,
-    iconSize: Dp = 20.dp
+    iconSize: Dp = 20.dp,
+    /** A toggle that is on: drawn brighter than a plain button when not focused. */
+    active: Boolean = false
 ) {
     val interactionSource = remember { MutableInteractionSource() }
     val isFocused by interactionSource.collectIsFocusedAsState()
-    val colors = buttonColors(focused = isFocused)
+    val colors = buttonColors(
+        focused = isFocused,
+        emphasis = if (active) ButtonEmphasis.Selected else ButtonEmphasis.Normal
+    )
     val border = Border(BorderStroke(colors.borderWidth, colors.border), shape = CircleShape)
 
     IconButton(
@@ -1808,7 +1952,8 @@ private fun FocusableSeekBar(
     onSeekBy: (Long) -> Unit,
     onFocused: () -> Unit,
     focusRequester: FocusRequester? = null,
-    downFocusRequester: FocusRequester? = null
+    downFocusRequester: FocusRequester? = null,
+    upFocusRequester: FocusRequester? = null
 ) {
     val interactionSource = remember { MutableInteractionSource() }
     val isFocused by interactionSource.collectIsFocusedAsState()
@@ -1833,6 +1978,7 @@ private fun FocusableSeekBar(
             )
             .focusProperties {
                 if (downFocusRequester != null) down = downFocusRequester
+                if (upFocusRequester != null) up = upFocusRequester
             }
             .onFocusChanged {
                 if (it.isFocused) onFocused()

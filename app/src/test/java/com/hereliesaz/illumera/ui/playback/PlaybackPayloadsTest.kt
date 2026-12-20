@@ -239,7 +239,8 @@ class PlaybackPayloadsTest {
         fun named(name: String?) = Stream(infoHash = "abc123", behaviorHints = StreamBehaviorHints(filename = name))
         assertFalse(isSameFile(named("S01E08.mkv"), named("S01E07.mkv"), null))
         assertTrue(isSameFile(named("S01E07.mkv"), named("S01E07.mkv"), null))
-        assertTrue(isSameFile(named(null), named(null), null))
+        // No index, name or tag on either side: nothing says it is the same file.
+        assertFalse(isSameFile(named(null), named(null), null))
     }
 
     @Test
@@ -247,7 +248,7 @@ class PlaybackPayloadsTest {
         fun titled(title: String) = Stream(infoHash = "abc123", title = title)
         assertFalse(isSameFile(titled("Show S01E04 2160p"), titled("Show S01E03 2160p"), null))
         assertTrue(isSameFile(titled("Show S01E03 2160p"), titled("Show.s01.e03.mkv"), null))
-        assertTrue(isSameFile(titled("Show Season 1 pack"), titled("Show S01E03"), null))
+        assertFalse(isSameFile(titled("Show Season 1 pack"), titled("Show S01E03"), null))
     }
 
     // --- playerSourceId ---

@@ -32,7 +32,9 @@ class TraktSyncWorker(
     @InstallIn(SingletonComponent::class)
     interface Dependencies {
         fun traktSyncManager(): TraktSyncManager
+        fun traktIntegration(): TraktIntegration
         fun traktAuthManager(): TraktAuthManager
+        fun traktCalendarSync(): TraktCalendarSync
         fun profileConfigurationManager(): ProfileConfigurationManager
     }
 
@@ -44,7 +46,9 @@ class TraktSyncWorker(
         return try {
             // Hold the profile runtime so a profile switch can't swap history tables mid-sync.
             profiles.withActiveProfileRuntime(profileId) {
+                deps.traktIntegration().drainPending()
                 deps.traktSyncManager().checkAndSync()
+                deps.traktCalendarSync().refresh()
             }
             Result.success()
         } catch (cancelled: CancellationException) {

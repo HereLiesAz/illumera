@@ -63,10 +63,23 @@ fun episodeDisplayTitle(episode: MetaVideo): String {
  * elsewhere in the app). Compares plain YYYY-MM-DD date strings lexically,
  * against the device's local date.
  */
-fun MetaVideo.hasAired(): Boolean {
-    val releaseDate = released?.take(10) ?: return true
-    val today = java.time.LocalDate.now().toString()
-    return releaseDate <= today
+fun MetaVideo.hasAired(): Boolean =
+    hasAired(java.time.LocalDate.now(java.time.ZoneOffset.UTC))
+
+/**
+ * [hasAired] against an explicit UTC [todayUtc]. Addons publish release dates in UTC (often
+ * midnight), so a viewer west of Greenwich would otherwise see tonight's episode as unaired;
+ * a one-day grace covers every time zone.
+ */
+fun MetaVideo.hasAired(todayUtc: java.time.LocalDate): Boolean {
+    val releaseDate = released?.take(10)?.takeIf { it.isNotBlank() } ?: return true
+    val parsed = try {
+        java.time.LocalDate.parse(releaseDate)
+    } catch (_: java.time.format.DateTimeParseException) {
+        // An unparseable date must not strand autoplay: treat it as aired.
+        return true
+    }
+    return !parsed.isAfter(todayUtc.plusDays(1))
 }
 
 fun findNextEpisode(

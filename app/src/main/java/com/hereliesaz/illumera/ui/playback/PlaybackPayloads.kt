@@ -400,6 +400,10 @@ internal fun isSameFile(stream: Stream, watched: Stream?, watchedUrl: String?): 
     val episode = episodeTag(stream)
     val watchedEpisode = episodeTag(watched)
     if (episode != null && watchedEpisode != null) return episode == watchedEpisode
+    // Same torrent with nothing to tell the files apart and no file index on either side
+    // (typically a season pack): treating it as the watched file dropped every pack source and
+    // left the hand-off with no sources. Keep it; a wrong guess only replays, a drop strands.
+    if (stream.fileIdx == null && watched.fileIdx == null) return false
     return true
 }
 

@@ -67,7 +67,9 @@ data class TmdbMetaPreview(
     val backdrop: String?,
     val description: String?,
     val releaseInfo: String?,
-    val rating: Double?
+    val rating: Double?,
+    /** TMDB genre ids, when the source lists them (recommendations do). */
+    val genreIds: List<Int> = emptyList()
 )
 
 /**

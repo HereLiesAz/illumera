@@ -90,6 +90,12 @@ data class IntegrationsUiState(
     val tmdbEnabled: Boolean = false,
     val tmdbLanguage: String = "",
     val traktConnected: Boolean = false,
+    /** Trakt rejected the refresh token; the user must connect again. */
+    val traktReauthRequired: Boolean = false,
+    val traktLastSyncAtMs: Long? = null,
+    val traktLastError: String? = null,
+    /** Love / Like / Don't like are sent to Trakt as ratings (10 / 8 / 2). On by default. */
+    val traktRatingWriteBack: Boolean = true,
     val traktAuthState: DeviceAuthState = DeviceAuthState.Idle,
     /** Connected debrid services, primary first. */
     val debridConnections: List<DebridConnection> = emptyList(),
@@ -111,10 +117,12 @@ class IntegrationsViewModel @Inject constructor(
     private val dao: AddonDao,
     private val traktAuthManager: TraktAuthManager,
     private val traktSyncManager: TraktSyncManager,
+    private val traktIntegration: com.hereliesaz.illumera.data.trakt.TraktIntegration,
     private val debridManager: DebridManager,
     private val stremioLibrarySyncManager: StremioLibrarySyncManager,
     private val wutchManager: WutchManager,
-    private val torrentClaw: TorrentClawIntegration
+    private val torrentClaw: TorrentClawIntegration,
+    private val traktRatingSettings: com.hereliesaz.illumera.data.trakt.TraktRatingSettings
 ) : ViewModel() {
 
     private val _uiState = MutableStateFlow(IntegrationsUiState())
@@ -139,6 +147,21 @@ class IntegrationsViewModel @Inject constructor(
         viewModelScope.launch {
             traktAuthManager.isConnected.collect { connected ->
                 _uiState.update { it.copy(traktConnected = connected) }
+            }
+        }
+        viewModelScope.launch {
+            traktAuthManager.reauthRequired.collect { required ->
+                _uiState.update { it.copy(traktReauthRequired = required) }
+            }
+        }
+        viewModelScope.launch {
+            traktRatingSettings.enabled.collect { enabled ->
+                _uiState.update { it.copy(traktRatingWriteBack = enabled) }
+            }
+        }
+        viewModelScope.launch {
+            traktIntegration.status.collect { status ->
+                _uiState.update { it.copy(traktLastSyncAtMs = status.lastSuccessAtMs, traktLastError = status.lastError) }
             }
         }
         viewModelScope.launch {
@@ -608,8 +631,16 @@ class IntegrationsViewModel @Inject constructor(
     }
 
     fun disconnectTrakt() {
-        viewModelScope.launch { traktAuthManager.disconnect() }
+        viewModelScope.launch {
+            val profileId = profileConfigurationManager.getLastActiveProfileId()
+            traktAuthManager.disconnect()
+            // Queued pushes, activity stamps, collection cache and sync status belong to the
+            // account just disconnected; a later connection must start from nothing.
+            profileId?.let(traktIntegration::clearDerivedState)
+        }
     }
+
+    fun setTraktRatingWriteBack(enabled: Boolean) = traktRatingSettings.setEnabled(enabled)
 
     fun resetTraktAuthState() {
         traktAuthManager.resetAuthState()

@@ -468,6 +468,36 @@ interface AddonDao {
     @Query("DELETE FROM watchlist WHERE profileId = :profileId AND id = :id")
     suspend fun removeFromWatchlist(profileId: Int, id: String)
 
+    // ── Profile fork (list reads, bulk REPLACE inserts and the atomic copy) ──
+
+    @Query("SELECT * FROM series_next_up WHERE profileId = :profileId")
+    suspend fun getAllSeriesNextUp(profileId: Int): List<SeriesNextUpEntity>
+
+    @Query("SELECT * FROM recent_searches WHERE profileId = :profileId")
+    suspend fun getAllRecentSearches(profileId: Int): List<RecentSearchEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertWatchlistItems(items: List<WatchlistEntity>)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertSeriesNextUpEntries(entries: List<SeriesNextUpEntity>)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertRecentSearches(entries: List<RecentSearchEntity>)
+
+    /** Copies a profile's watchlist and series next-up rows to another profile, atomically. */
+    @Transaction
+    suspend fun copyLibraryForProfile(sourceProfileId: Int, targetProfileId: Int) {
+        insertWatchlistItems(getWatchlistOnce(sourceProfileId).map { it.copy(profileId = targetProfileId) })
+        insertSeriesNextUpEntries(getAllSeriesNextUp(sourceProfileId).map { it.copy(profileId = targetProfileId) })
+    }
+
+    /** Copies a profile's recent searches to another profile, atomically. */
+    @Transaction
+    suspend fun copyRecentSearchesForProfile(sourceProfileId: Int, targetProfileId: Int) {
+        insertRecentSearches(getAllRecentSearches(sourceProfileId).map { it.copy(profileId = targetProfileId) })
+    }
+
     // ── Recent searches ──
 
     @Query("SELECT * FROM recent_searches WHERE profileId = :profileId ORDER BY searchedAt DESC LIMIT :limit")
@@ -534,8 +564,7 @@ interface AddonDao {
                         tombstones[id]?.let { deletedAt -> s.lastWatched > deletedAt } ?: true
                     }
                     snap == null -> db
-                    snap.lastWatched >= db.lastWatched -> snap
-                    else -> db
+                    else -> mergeHistoryRows(db, snap)
                 }
             }
         } else {
@@ -548,4 +577,16 @@ interface AddonDao {
         if (confirmedHistory.isNotEmpty()) upsertHistoryItems(confirmedHistory)
         if (ownerProfileId != null) setRuntimeOwner(RuntimeOwnerEntity(profileId = ownerProfileId))
     }
+}
+
+/**
+ * Crash-recovery merge of one history row present in both the live DB ([db]) and the profile
+ * snapshot ([snap]): the newer side wins outright, watched flag included, so an explicit unwatch
+ * made after the snapshot is not resurrected. Only when both sides carry the same lastWatched
+ * (no way to tell them apart) is a watched flag on either side kept.
+ */
+internal fun mergeHistoryRows(db: WatchHistoryEntity, snap: WatchHistoryEntity): WatchHistoryEntity = when {
+    snap.lastWatched > db.lastWatched -> snap
+    snap.lastWatched < db.lastWatched -> db
+    else -> if (db.watched && !snap.watched) snap.copy(watched = true) else if (snap.watched && !db.watched) db.copy(watched = true) else snap
 }

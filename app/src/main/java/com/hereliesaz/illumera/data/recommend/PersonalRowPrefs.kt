@@ -58,6 +58,13 @@ class PersonalRowPrefs @Inject constructor(
         else s.copy(approved = s.approved + id, rejected = s.rejected - id)
     }
 
+    /** Sets the thumbs-up on [seedId] to [approved] (used when the vote is derived from a verdict). */
+    fun setApproved(seedId: String, approved: Boolean) = edit { s ->
+        val id = root(seedId)
+        if (approved) s.copy(approved = s.approved + id, rejected = s.rejected - id)
+        else s.copy(approved = s.approved - id)
+    }
+
     /** Thumbs down: [seedId] never seeds a row again. */
     fun reject(seedId: String) = edit { s ->
         val id = root(seedId)

@@ -33,8 +33,15 @@ class TraktSyncManager @Inject constructor(
     private val dao: AddonDao,
     private val profileConfigurationManager: ProfileConfigurationManager,
     private val pendingStore: TraktWatchlistPendingStore,
+    // Durable queue of watched-state changes Trakt hasn't confirmed (see TraktHistoryOutbox).
+    private val historyOutbox: TraktHistoryOutbox,
     // Addon `library` event resource (Stremio protocol) for watchlist adds/removes.
-    private val addonEvents: com.hereliesaz.illumera.data.repository.AddonEventDispatcher
+    private val addonEvents: com.hereliesaz.illumera.data.repository.AddonEventDispatcher,
+    // Ratings, hidden items and history dates for recommendations (see TraktSignalSyncer).
+    private val signalSyncer: TraktSignalSyncer,
+    private val signalStore: com.hereliesaz.illumera.data.recommend.TraktSignalStore,
+    // Durable retry queue for playback deletions Trakt has not confirmed.
+    private val pendingChanges: TraktPendingChangeStore
 ) {
     companion object {
         private const val TAG = "TraktSyncManager"
@@ -51,17 +58,7 @@ class TraktSyncManager @Inject constructor(
      */
     private suspend fun <T> withRateLimitRetry(
         block: suspend () -> retrofit2.Response<T>
-    ): retrofit2.Response<T> {
-        var attempt = 0
-        while (true) {
-            val response = block()
-            if (response.code() != 429 || attempt >= 2) return response
-            val retryAfterSec = response.headers()["Retry-After"]?.trim()?.toLongOrNull() ?: 1L
-            Log.w(TAG, "Trakt 429, retrying after ${retryAfterSec}s")
-            delay(retryAfterSec.coerceIn(1L, 30L) * 1000L)
-            attempt++
-        }
-    }
+    ): retrofit2.Response<T> = TraktRateLimiter.withRetry(block = block)
 
     private val syncMutex = Mutex()
 
@@ -101,6 +98,9 @@ class TraktSyncManager @Inject constructor(
     private suspend fun checkAndSyncLocked(): Boolean {
         return withContext(Dispatchers.IO) {
             try {
+                // Re-send watched changes Trakt hasn't confirmed before reading anything back.
+                profileId?.let { drainHistoryOutbox(it) }
+                profileId?.let { signalSyncer.drainOutbox(it) }
                 val response = traktSyncApi.getLastActivities()
                 if (!response.isSuccessful) {
                     Log.w(TAG, "last_activities failed: ${response.code()}")
@@ -109,6 +109,12 @@ class TraktSyncManager @Inject constructor(
 
                 val activities = response.body() ?: return@withContext false
                 var synced = false
+
+                // Ratings, hidden items and history dates feed recommendations; each is gated
+                // by its own last_activities timestamp.
+                profileId?.let { pid ->
+                    if (signalSyncer.syncChanged(pid, activities)) synced = true
+                }
 
                 // Check watchlist changes
                 val watchlistTimestamp = activities.watchlist?.updatedAt
@@ -189,6 +195,25 @@ class TraktSyncManager @Inject constructor(
             }
         } ?: Log.w(TAG, "Initial sync timed out")
         syncWatchlist()
+        // Push local watched history Trakt doesn't have yet (first connect), then pull.
+        withContext(Dispatchers.IO) {
+            try {
+                val activeProfile = profileId
+                val onTrakt = fetchWatchedData()
+                if (activeProfile != null && onTrakt != null) {
+                    requeueLocalWatchedMissingOnTrakt(
+                        activeProfile,
+                        onTrakt.movieIds,
+                        onTrakt.episodeMap.flatMap { (show, eps) -> eps.map { "$show:${it.first}:${it.second}" } }.toSet()
+                    )
+                    drainHistoryOutbox(activeProfile)
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (e: Exception) {
+                com.hereliesaz.illumera.crash.AppErrors.w(TAG, "Initial watched push failed", e)
+            }
+        }
         // Bring Trakt's watched history in so watched badges are right on a fresh install.
         withContext(Dispatchers.IO) {
             try {
@@ -218,6 +243,7 @@ class TraktSyncManager @Inject constructor(
                 val activeProfile = profileId
                     ?: return@withContext Result.failure(Exception("No active profile"))
                 retryPendingPushes(activeProfile)
+                drainHistoryOutbox(activeProfile)
 
                 // 1. Fetch Trakt watchlist
                 val traktItems = fetchAllTraktWatchlist()
@@ -286,6 +312,15 @@ class TraktSyncManager @Inject constructor(
      * pending entry (and deletes it). The network push runs after the lock is released.
      */
     suspend fun addToWatchlist(item: WatchlistEntity, syncToTrakt: Boolean = true) {
+        addToWatchlistLocal(item, syncToTrakt)?.invoke()
+    }
+
+    /**
+     * The local half of [addToWatchlist] (pending mark, DAO write, addon event). Returns the
+     * Trakt push to run once the caller has dropped any profile-runtime lock, or null when
+     * nothing needs sending.
+     */
+    suspend fun addToWatchlistLocal(item: WatchlistEntity, syncToTrakt: Boolean = true): (suspend () -> Unit)? {
         val push = withContext(Dispatchers.IO) {
             syncMutex.withLock {
                 val connected = syncToTrakt && traktAuthManager.getAccessToken() != null
@@ -297,14 +332,16 @@ class TraktSyncManager @Inject constructor(
             }
         }
         addonEvents.library(item.type, item.id, com.hereliesaz.illumera.data.repository.AddonEventDispatcher.LibraryAction.ADD)
-        if (!push) return
-        withContext(Dispatchers.IO) {
-            try {
-                if (pushToTrakt(listOf(item))) pendingStore.clear(item.profileId, item.id)
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (e: Exception) {
-                com.hereliesaz.illumera.crash.AppErrors.w(TAG, "Failed to push watchlist add to Trakt", e)
+        if (!push) return null
+        return {
+            withContext(Dispatchers.IO) {
+                try {
+                    if (pushToTrakt(listOf(item))) pendingStore.clear(item.profileId, item.id)
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (e: Exception) {
+                    com.hereliesaz.illumera.crash.AppErrors.w(TAG, "Failed to push watchlist add to Trakt", e)
+                }
             }
         }
     }
@@ -320,6 +357,16 @@ class TraktSyncManager @Inject constructor(
         type: String,
         syncToTrakt: Boolean = true
     ) {
+        removeFromWatchlistLocal(ownerProfileId, itemId, type, syncToTrakt)?.invoke()
+    }
+
+    /** The local half of [removeFromWatchlist]; see [addToWatchlistLocal]. */
+    suspend fun removeFromWatchlistLocal(
+        ownerProfileId: Int,
+        itemId: String,
+        type: String,
+        syncToTrakt: Boolean = true
+    ): (suspend () -> Unit)? {
         val push = withContext(Dispatchers.IO) {
             syncMutex.withLock {
                 val connected = syncToTrakt && traktAuthManager.getAccessToken() != null
@@ -331,14 +378,16 @@ class TraktSyncManager @Inject constructor(
             }
         }
         addonEvents.library(type, itemId, com.hereliesaz.illumera.data.repository.AddonEventDispatcher.LibraryAction.REMOVE)
-        if (!push) return
-        withContext(Dispatchers.IO) {
-            try {
-                if (removeFromTrakt(itemId, type)) pendingStore.clear(ownerProfileId, itemId)
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (e: Exception) {
-                com.hereliesaz.illumera.crash.AppErrors.w(TAG, "Failed to push watchlist remove to Trakt", e)
+        if (!push) return null
+        return {
+            withContext(Dispatchers.IO) {
+                try {
+                    if (removeFromTrakt(itemId, type)) pendingStore.clear(ownerProfileId, itemId)
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (e: Exception) {
+                    com.hereliesaz.illumera.crash.AppErrors.w(TAG, "Failed to push watchlist remove to Trakt", e)
+                }
             }
         }
     }
@@ -380,31 +429,38 @@ class TraktSyncManager @Inject constructor(
     }
 
     /** Add a movie/show to the user's Trakt collection (Library). */
-    suspend fun pushAddToCollection(id: String, type: String) = pushCollectionChange(id, type, add = true)
+    suspend fun pushAddToCollection(id: String, type: String): Boolean = pushCollectionChange(id, type, add = true)
 
     /** Remove a movie/show from the user's Trakt collection (Library). */
-    suspend fun pushRemoveFromCollection(id: String, type: String) = pushCollectionChange(id, type, add = false)
+    suspend fun pushRemoveFromCollection(id: String, type: String): Boolean = pushCollectionChange(id, type, add = false)
 
-    private suspend fun pushCollectionChange(id: String, type: String, add: Boolean) {
-        if (traktAuthManager.getAccessToken() == null) return
-        val ids = traktIdsFor(id) ?: return
-        val activeProfile = profileId ?: return
-        withContext(Dispatchers.IO) {
+    /** True only when Trakt accepted the change (callers keep it queued otherwise). */
+    private suspend fun pushCollectionChange(id: String, type: String, add: Boolean): Boolean {
+        if (traktAuthManager.getAccessToken() == null) return false
+        val ids = traktIdsFor(id) ?: return false
+        val activeProfile = profileId ?: return false
+        return withContext(Dispatchers.IO) {
             try {
                 val item = listOf(TraktSyncItem(ids = ids))
                 val body = if (type == "movie") TraktSyncRequest(movies = item)
                     else TraktSyncRequest(shows = item)
-                val response = if (add) traktSyncApi.addToCollection(body)
-                    else traktSyncApi.removeFromCollection(body)
+                val response = withRateLimitRetry {
+                    if (add) traktSyncApi.addToCollection(body) else traktSyncApi.removeFromCollection(body)
+                }
                 if (!response.isSuccessful) {
                     Log.w(TAG, "Trakt collection ${if (add) "add" else "remove"} failed: ${response.code()}")
-                } else if (collectionProfileId == activeProfile) {
-                    collectionIds = collectionIds?.let { if (add) it + id else it - id }
+                    false
+                } else {
+                    if (collectionProfileId == activeProfile) {
+                        collectionIds = collectionIds?.let { if (add) it + id else it - id }
+                    }
+                    true
                 }
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (e: Exception) {
                 com.hereliesaz.illumera.crash.AppErrors.w(TAG, "Failed to update Trakt collection", e)
+                false
             }
         }
     }
@@ -414,6 +470,12 @@ class TraktSyncManager @Inject constructor(
      * profile; checkAndSync refreshes it when Trakt reports collection activity.
      * Returns false when not connected or Trakt can't be reached.
      */
+    /** True when a Trakt account is signed in (an access token exists). */
+    fun isTraktConnected(): Boolean = traktAuthManager.getAccessToken() != null
+
+    /** The viewer's Trakt rating (1-10) for the title any of [ids] names, from the synced signal store. */
+    fun traktRatingFor(vararg ids: String?): Int? = signalStore.signals.value.find(*ids)?.rating
+
     suspend fun isInTraktCollection(id: String): Boolean {
         if (traktAuthManager.getAccessToken() == null) return false
         val activeProfile = profileId ?: return false
@@ -450,135 +512,152 @@ class TraktSyncManager @Inject constructor(
         }
     }
 
+    // ── Watch History (mark as watched) ──
+    //
+    // Every push records the change in [historyOutbox] first and clears it only when Trakt
+    // confirms. The return value is "Trakt confirmed", which callers use for `scrobbled`.
+
     /** Push a whole set of show episodes in one Trakt history request. */
     suspend fun pushSeriesEpisodesWatched(
         showImdbId: String,
         episodes: List<Pair<Int, Int>>,
-        watched: Boolean
+        watched: Boolean,
+        watchedAtMs: Long = System.currentTimeMillis()
+    ): Boolean {
+        if (episodes.isEmpty()) return false
+        val ids = episodes.distinct().map { (s, e) -> "$showImdbId:$s:$e" to watchedAtMs }
+        return pushHistory(ids, watched)
+    }
+
+    /** Mark a movie as watched on Trakt. */
+    suspend fun pushMovieWatched(imdbId: String, watchedAtMs: Long = System.currentTimeMillis()): Boolean =
+        pushHistory(listOf(imdbId to watchedAtMs), add = true)
+
+    /** Remove a movie from watched history on Trakt (explicit "Mark unwatched" only). */
+    suspend fun pushMovieUnwatched(imdbId: String): Boolean =
+        pushHistory(listOf(imdbId to System.currentTimeMillis()), add = false)
+
+    /** Mark an episode as watched on Trakt. */
+    suspend fun pushEpisodeWatched(
+        showImdbId: String,
+        season: Int,
+        episode: Int,
+        watchedAtMs: Long = System.currentTimeMillis()
+    ): Boolean = pushHistory(listOf("$showImdbId:$season:$episode" to watchedAtMs), add = true)
+
+    /** Remove an episode from watched history on Trakt (explicit "Mark unwatched" only). */
+    suspend fun pushEpisodeUnwatched(showImdbId: String, season: Int, episode: Int): Boolean =
+        pushHistory(listOf("$showImdbId:$season:$episode" to System.currentTimeMillis()), add = false)
+
+    private suspend fun pushHistory(targets: List<Pair<String, Long>>, add: Boolean): Boolean {
+        val activeProfile = profileId ?: return false
+        if (traktAuthManager.getAccessToken() == null) {
+            // Not connected: an explicit unwatch must still cancel any queued watch.
+            if (!add) targets.forEach { historyOutbox.clear(activeProfile, it.first) }
+            return false
+        }
+        return withContext(Dispatchers.IO) { sendHistory(activeProfile, targets, add) }
+    }
+
+    /** Re-sends every queued watched change for [activeProfile]. Safe to call often. */
+    suspend fun drainHistoryOutbox(activeProfile: Int) {
+        if (traktAuthManager.getAccessToken() == null) return
+        val entries = historyOutbox.pending(activeProfile)
+        if (entries.isEmpty()) return
+        for (op in TraktHistoryOutbox.Op.values()) {
+            entries.filter { it.op == op }.chunked(100).forEach { chunk ->
+                sendHistory(activeProfile, chunk.map { it.id to it.atMs }, op == TraktHistoryOutbox.Op.ADD)
+            }
+        }
+    }
+
+    /**
+     * Sends one /sync/history add or remove. Queues the targets first and clears them on
+     * success. Ids Trakt can't identify, and titles Trakt reports as `not_found`, are
+     * dropped from the queue (retrying can never help). Returns true only when Trakt
+     * accepted every target.
+     */
+    private suspend fun sendHistory(
+        activeProfile: Int,
+        targets: List<Pair<String, Long>>,
+        add: Boolean
+    ): Boolean {
+        val op = if (add) TraktHistoryOutbox.Op.ADD else TraktHistoryOutbox.Op.REMOVE
+        val movies = ArrayList<TraktSyncItem>()
+        val shows = LinkedHashMap<String, MutableMap<Int, MutableMap<Int, TraktSyncEpisode>>>()
+        val sendable = ArrayList<Pair<String, Long>>()
+        for ((id, at) in targets) {
+            val parsed = parseHistoryId(id)
+            val ids = traktIdsFor(parsed.titleId)
+            if (ids == null) {
+                historyOutbox.clear(activeProfile, id)
+                continue
+            }
+            sendable += id to at
+            historyOutbox.markUnlessNewer(activeProfile, id, op, at)
+            val watchedAt = if (add) java.time.Instant.ofEpochMilli(at).toString() else null
+            if (parsed.season == null || parsed.episode == null) {
+                movies += TraktSyncItem(ids = ids, watchedAt = watchedAt)
+            } else {
+                shows.getOrPut(parsed.titleId) { linkedMapOf() }
+                    .getOrPut(parsed.season) { linkedMapOf() }[parsed.episode] =
+                    TraktSyncEpisode(parsed.episode, watchedAt)
+            }
+        }
+        if (sendable.isEmpty()) return false
+        val body = TraktSyncRequest(
+            movies = movies.ifEmpty { null },
+            shows = shows.map { (titleId, seasons) ->
+                TraktSyncItem(
+                    ids = traktIdsFor(titleId)!!,
+                    seasons = seasons.toSortedMap().map { (n, eps) -> TraktSyncSeason(n, eps.values.toList()) }
+                )
+            }.ifEmpty { null }
+        )
+        return try {
+            val response = withRateLimitRetry {
+                if (add) traktSyncApi.addToHistory(body) else traktSyncApi.removeFromHistory(body)
+            }
+            if (!response.isSuccessful) {
+                Log.w(TAG, "Trakt history ${if (add) "add" else "remove"} failed: ${response.code()}; queued")
+                false
+            } else {
+                val notFound = response.body()?.notFound
+                val unmatched = !notFound?.movies.isNullOrEmpty() || !notFound?.shows.isNullOrEmpty()
+                // Compare-and-delete: a newer change queued while this was in flight must survive.
+                sendable.forEach { (id, at) -> historyOutbox.clearIfUnchanged(activeProfile, id, op, at) }
+                if (unmatched) Log.w(TAG, "Trakt history: some titles not_found; dropped from queue")
+                !unmatched
+            }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (e: Exception) {
+            com.hereliesaz.illumera.crash.AppErrors.w(TAG, "Trakt history push failed; queued", e)
+            false
+        }
+    }
+
+    /**
+     * Queues every local watched row Trakt doesn't list, with watched_at = its lastWatched.
+     * Trakt's absence never implies "unwatched" here; only an explicit Mark unwatched clears
+     * watched state (and that is pushed immediately).
+     */
+    private suspend fun requeueLocalWatchedMissingOnTrakt(
+        activeProfile: Int,
+        traktMovieIds: Set<String>,
+        traktEpisodeIds: Set<String>
     ) {
-        if (traktAuthManager.getAccessToken() == null || episodes.isEmpty()) return
-        val showIds = traktIdsFor(showImdbId) ?: return
-        withContext(Dispatchers.IO) {
-            try {
-                val seasons = episodes
-                    .groupBy { it.first }
-                    .toSortedMap()
-                    .map { (season, entries) ->
-                        TraktSyncSeason(
-                            number = season,
-                            episodes = entries.map { TraktSyncEpisode(it.second) }.distinctBy { it.number }
-                        )
-                    }
-                val body = TraktSyncRequest(
-                    shows = listOf(
-                        TraktSyncItem(
-                            ids = showIds,
-                            seasons = seasons
-                        )
-                    )
-                )
-                val response = if (watched) traktSyncApi.addToHistory(body) else traktSyncApi.removeFromHistory(body)
-                if (!response.isSuccessful) {
-                    Log.w(TAG, "Trakt bulk history update failed: ${response.code()}")
-                }
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (e: Exception) {
-                com.hereliesaz.illumera.crash.AppErrors.w(TAG, "Failed to update series history on Trakt", e)
-            }
+        var queued = 0
+        for (item in dao.getAllWatchHistoryOnce()) {
+            if (!item.watched) continue
+            val id = normalizePlaybackId(item.id)
+            if (id in pendingDeletes || traktIdsFor(id) == null) continue
+            val onTrakt = if (parseHistoryId(id).season == null) id in traktMovieIds else id in traktEpisodeIds
+            if (onTrakt) continue
+            historyOutbox.mark(activeProfile, id, TraktHistoryOutbox.Op.ADD, item.lastWatched)
+            queued++
         }
-    }
-
-    // ── Watch History (mark as watched) ──
-
-    /**
-     * Mark a movie as watched on Trakt.
-     */
-    suspend fun pushMovieWatched(imdbId: String) {
-        if (traktAuthManager.getAccessToken() == null) return
-        val ids = traktIdsFor(imdbId) ?: return
-        withContext(Dispatchers.IO) {
-            try {
-                val body = TraktSyncRequest(movies = listOf(TraktSyncItem(ids = ids)))
-                val response = traktSyncApi.addToHistory(body)
-                Log.d(TAG, "pushMovieWatched $imdbId: ${response.code()}")
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (e: Exception) {
-                com.hereliesaz.illumera.crash.AppErrors.w(TAG, "Failed to push movie watched to Trakt", e)
-            }
-        }
-    }
-
-    /**
-     * Remove a movie from watched history on Trakt.
-     */
-    suspend fun pushMovieUnwatched(imdbId: String) {
-        if (traktAuthManager.getAccessToken() == null) return
-        val ids = traktIdsFor(imdbId) ?: return
-        withContext(Dispatchers.IO) {
-            try {
-                val body = TraktSyncRequest(movies = listOf(TraktSyncItem(ids = ids)))
-                val response = traktSyncApi.removeFromHistory(body)
-                Log.d(TAG, "pushMovieUnwatched $imdbId: ${response.code()}")
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (e: Exception) {
-                com.hereliesaz.illumera.crash.AppErrors.w(TAG, "Failed to push movie unwatched to Trakt", e)
-            }
-        }
-    }
-
-    /**
-     * Mark an episode as watched on Trakt.
-     */
-    suspend fun pushEpisodeWatched(showImdbId: String, season: Int, episode: Int) {
-        if (traktAuthManager.getAccessToken() == null) return
-        val showIds = traktIdsFor(showImdbId) ?: return
-        withContext(Dispatchers.IO) {
-            try {
-                val body = TraktSyncRequest(
-                    shows = listOf(
-                        TraktSyncItem(
-                            ids = showIds,
-                            seasons = listOf(TraktSyncSeason(season, listOf(TraktSyncEpisode(episode))))
-                        )
-                    )
-                )
-                val response = traktSyncApi.addToHistory(body)
-                Log.d(TAG, "pushEpisodeWatched S${season}E${episode}: ${response.code()}")
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (e: Exception) {
-                com.hereliesaz.illumera.crash.AppErrors.w(TAG, "Failed to push episode watched to Trakt", e)
-            }
-        }
-    }
-
-    /**
-     * Remove an episode from watched history on Trakt.
-     */
-    suspend fun pushEpisodeUnwatched(showImdbId: String, season: Int, episode: Int) {
-        if (traktAuthManager.getAccessToken() == null) return
-        val showIds = traktIdsFor(showImdbId) ?: return
-        withContext(Dispatchers.IO) {
-            try {
-                val body = TraktSyncRequest(
-                    shows = listOf(
-                        TraktSyncItem(
-                            ids = showIds,
-                            seasons = listOf(TraktSyncSeason(season, listOf(TraktSyncEpisode(episode))))
-                        )
-                    )
-                )
-                val response = traktSyncApi.removeFromHistory(body)
-                Log.d(TAG, "pushEpisodeUnwatched S${season}E${episode}: ${response.code()}")
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (e: Exception) {
-                com.hereliesaz.illumera.crash.AppErrors.w(TAG, "Failed to push episode unwatched to Trakt", e)
-            }
-        }
+        if (queued > 0) Log.i(TAG, "Queued $queued local watched items missing on Trakt")
     }
 
     /**
@@ -587,7 +666,7 @@ class TraktSyncManager @Inject constructor(
      * For each LOCAL in-progress item where scrobbled == true:
      *   - On Trakt playback?        → keep local (more accurate position)
      *   - Not on playback, on watched? → mark as watched locally (finished on other app)
-     *   - Not on either?            → user cleared it on Trakt → delete locally
+     *   - Not on either?            → keep local (remote absence never deletes local history)
      *
      * For each LOCAL in-progress item where scrobbled == false:
      *   → Never touched Trakt. Leave it alone.
@@ -628,7 +707,6 @@ class TraktSyncManager @Inject constructor(
 
                 // 4. Process local scrobbled in-progress items
                 val scrobbledItems = dao.getScrobbledInProgressItems()
-                var removed = 0
                 var markedWatched = 0
 
                 for (local in scrobbledItems) {
@@ -667,25 +745,32 @@ class TraktSyncManager @Inject constructor(
                         dao.upsertHistory(local.copy(watched = true))
                         markedWatched++
                         Log.d(TAG, "Marked watched (finished elsewhere): ${local.title}")
-                    } else {
-                        // Not on playback, not on watched → user cleared it on Trakt
-                        dao.deleteHistoryItem(local.id)
-                        removed++
-                        Log.d(TAG, "Removed (cleared on Trakt): ${local.title}")
                     }
+                    // Not on playback and not on watched: the local row stays. Trakt
+                    // clearing or paging out a paused item must never delete local history.
                 }
 
-                // 5. Trakt /sync/playback reports ONLY a percentage, without a
-                // measured movie/episode runtime. Inserting fabricated 0/0 history
-                // made untouched-looking titles appear in Continue Watching and
-                // poisoned personal recommendations. Never manufacture a playback
-                // position or a watch-history row from percentage-only data.
-                //
-                // Authenticated Trakt playback remains authoritative above when
-                // reconciling local scrobbled progress. Once the user actually plays
-                // a title here, PlayerViewModel persists the measured milliseconds.
-                Log.i(TAG, "Playback sync: removed=$removed, markedWatched=$markedWatched; " +
-                    "no unmeasured remote playback placeholders imported")
+                // 5. Playback started on another device. Trakt reports a percentage; with the
+                // runtime (extended=full) it becomes a measured position. Entries without a runtime
+                // are skipped, so no 0/0 placeholder ever reaches Continue Watching, and the merge
+                // never overwrites newer local progress, watched rows, dismissals or unwatch marks.
+                val activeProfile = profileId
+                var imported = 0
+                if (activeProfile != null) {
+                    val incoming = traktPlayback.mapNotNull { item ->
+                        // No pause time = no way to tell whether it is newer than local progress.
+                        val pausedAt = item.pausedAt?.let { parseIsoTimestamp(it) } ?: return@mapNotNull null
+                        traktPlaybackEntry(item, pausedAt)
+                    }
+                    val blocked = pendingDeletes.toSet() + pendingChanges
+                        .pending(activeProfile, TraktPendingChangeStore.Kind.PLAYBACK_DELETE).map { it.id }
+                    val tombstones = dao.getHistoryTombstones(activeProfile).associate { it.itemId to it.deletedAt }
+                    val writes = mergeTraktPlayback(dao.getAllWatchHistoryOnce(), incoming, blocked, tombstones)
+                        .filter { it.id !in pendingDeletes }
+                    if (writes.isNotEmpty()) dao.upsertHistoryItems(writes)
+                    imported = writes.size
+                }
+                Log.i(TAG, "Playback sync: markedWatched=$markedWatched, imported=$imported")
                 true
             } catch (cancelled: CancellationException) {
                 throw cancelled
@@ -707,12 +792,12 @@ class TraktSyncManager @Inject constructor(
         return withContext(Dispatchers.IO) {
             try {
                 // Pull Trakt's watched movies and shows into local history (batched)
-                val moviesResponse = traktSyncApi.getWatchedMovies()
+                val moviesResponse = withRateLimitRetry { traktSyncApi.getWatchedMovies() }
                 val watchedMovies = if (moviesResponse.isSuccessful) moviesResponse.body().orEmpty() else emptyList()
                 val traktWatchedMovieIds = watchedMovies.flatMap { localIdsFor(it.movie.ids) }.toSet()
 
                 // Get all watched shows from Trakt
-                val showsResponse = traktSyncApi.getWatchedShows()
+                val showsResponse = withRateLimitRetry { traktSyncApi.getWatchedShows() }
                 if (!showsResponse.isSuccessful) {
                     importWatchedHistory(watchedMovies, emptyList())
                     Log.w(TAG, "Failed to fetch watched shows for next-up: ${showsResponse.code()}")
@@ -720,6 +805,7 @@ class TraktSyncManager @Inject constructor(
                 }
                 val watchedShows = showsResponse.body() ?: return@withContext false
                 importWatchedHistory(watchedMovies, watchedShows)
+                profileId?.let { signalStore.recordWatched(it, watchedMovies, watchedShows) }
 
                 val traktWatchedEpisodeIds = mutableSetOf<String>()
                 for (show in watchedShows) {
@@ -793,24 +879,12 @@ class TraktSyncManager @Inject constructor(
                     }
                 }
 
-                // Reverse sync: unmark local items no longer watched on Trakt
+                // Reverse sync: local watched rows Trakt doesn't list are re-queued for push
+                // (watched_at = local lastWatched), never deleted. Skipped unless BOTH watched
+                // fetches fully succeeded, so a 429/failed fetch can't misread "missing".
                 if (moviesResponse.isSuccessful && showsResponse.isSuccessful) {
-                    val localWatched = dao.getScrobbledWatchedItems()
-                    var unmarked = 0
-                    for (item in localWatched) {
-                        val normalizedId = normalizePlaybackId(item.id)
-                        val stillWatched = if (item.type == "movie") {
-                            item.id in traktWatchedMovieIds
-                        } else {
-                            normalizedId in traktWatchedEpisodeIds
-                        }
-                        if (!stillWatched) {
-                            dao.deleteHistoryItem(item.id)
-                            unmarked++
-                            Log.d(TAG, "Unmarked (removed from Trakt): ${item.title}")
-                        }
-                    }
-                    if (unmarked > 0) Log.i(TAG, "Reverse watched sync: unmarked $unmarked items")
+                    requeueLocalWatchedMissingOnTrakt(activeProfile, traktWatchedMovieIds, traktWatchedEpisodeIds)
+                    drainHistoryOutbox(activeProfile)
                 }
 
                 Log.i(TAG, "Series next-up sync: updated $updated shows")
@@ -829,12 +903,13 @@ class TraktSyncManager @Inject constructor(
      * Returns the number of rows written, or null if Trakt couldn't be read.
      */
     private suspend fun importWatchedHistory(): Int? {
-        val movies = traktSyncApi.getWatchedMovies()
-        val shows = traktSyncApi.getWatchedShows()
+        val movies = withRateLimitRetry { traktSyncApi.getWatchedMovies() }
+        val shows = withRateLimitRetry { traktSyncApi.getWatchedShows() }
         if (!movies.isSuccessful || !shows.isSuccessful) {
             Log.w(TAG, "Watched history fetch failed: ${movies.code()}/${shows.code()}")
             return null
         }
+        profileId?.let { signalStore.recordWatched(it, movies.body().orEmpty(), shows.body().orEmpty()) }
         return importWatchedHistory(movies.body().orEmpty(), shows.body().orEmpty())
     }
 
@@ -889,6 +964,11 @@ class TraktSyncManager @Inject constructor(
                 }
             }
         }
+        // A local "Mark unwatched" Trakt hasn't confirmed yet beats what Trakt still reports.
+        val pendingRemoves = profileId?.let { p ->
+            historyOutbox.pending(p).filter { it.op == TraktHistoryOutbox.Op.REMOVE }.map { it.id }.toSet()
+        }.orEmpty()
+        if (pendingRemoves.isNotEmpty()) incoming.removeAll { e -> e.localIds.any { it in pendingRemoves } }
         if (incoming.isEmpty()) return 0
         val writes = mergeTraktWatchedHistory(dao.getAllWatchHistoryOnce(), incoming)
             .filter { it.id !in pendingDeletes }
@@ -1030,11 +1110,11 @@ class TraktSyncManager @Inject constructor(
         val movieIds = mutableSetOf<String>()
         val episodeMap = mutableMapOf<String, MutableSet<Pair<Int, Int>>>()
         try {
-            val moviesResponse = traktSyncApi.getWatchedMovies()
+            val moviesResponse = withRateLimitRetry { traktSyncApi.getWatchedMovies() }
             if (!moviesResponse.isSuccessful) return null
             moviesResponse.body()?.forEach { movieIds.addAll(localIdsFor(it.movie.ids)) }
 
-            val showsResponse = traktSyncApi.getWatchedShows()
+            val showsResponse = withRateLimitRetry { traktSyncApi.getWatchedShows() }
             if (!showsResponse.isSuccessful) return null
             showsResponse.body()?.forEach { show ->
                 val showIds = localIdsFor(show.show.ids)
@@ -1057,24 +1137,40 @@ class TraktSyncManager @Inject constructor(
     }
 
     /**
-     * Delete a playback item from Trakt by finding its Trakt playback ID.
-     * Called when user clears progress in Lumera.
+     * Deletes the Trakt playback entry for [localId]. Returns true when Trakt no longer holds it
+     * (deleted, or nothing to delete) and false when the attempt failed; a failure stays queued
+     * ([TraktPendingChangeStore.Kind.PLAYBACK_DELETE]) and [TraktIntegration.drainPending] retries it.
      */
-    /**
-     * Delete playback items from Trakt. Uses pendingDeletes to prevent
-     * the sync poll from re-adding them during the delete operation. (Fix 5)
-     */
-    suspend fun deletePlaybackFromTrakt(localId: String) {
-        if (traktAuthManager.getAccessToken() == null) return
+    suspend fun deletePlaybackFromTrakt(localId: String): Boolean {
+        if (traktAuthManager.getAccessToken() == null) return true
         val normalizedId = normalizePlaybackId(localId)
+        val profile = profileId
+        if (profile != null) {
+            pendingChanges.mark(
+                profile, TraktPendingChangeStore.Kind.PLAYBACK_DELETE, normalizedId, "playback",
+                TraktPendingChangeStore.Op.REMOVE
+            )
+        }
+        val ok = deletePlaybackOnce(localId, normalizedId)
+        if (ok && profile != null) {
+            pendingChanges.clear(profile, TraktPendingChangeStore.Kind.PLAYBACK_DELETE, normalizedId)
+        }
+        return ok
+    }
+
+    /** Retry entry point for the drain: re-runs a queued playback deletion. */
+    suspend fun retryPlaybackDelete(localId: String): Boolean =
+        deletePlaybackOnce(localId, normalizePlaybackId(localId))
+
+    private suspend fun deletePlaybackOnce(localId: String, normalizedId: String): Boolean {
         pendingDeletes.add(normalizedId)
         pendingDeletes.add(localId)
-        withContext(Dispatchers.IO) {
+        return withContext(Dispatchers.IO) {
             try {
                 val response = traktSyncApi.getPlaybackProgress()
-                if (!response.isSuccessful) return@withContext
-                val items = response.body() ?: return@withContext
-
+                if (!response.isSuccessful) return@withContext false
+                val items = response.body() ?: return@withContext false
+                var allOk = true
                 for (item in items) {
                     val traktId = when (item.type) {
                         "movie" -> localIdFor(item.movie?.ids)
@@ -1090,12 +1186,16 @@ class TraktSyncManager @Inject constructor(
                         val playbackId = item.id ?: continue
                         val deleteResponse = traktSyncApi.deletePlaybackItem(playbackId)
                         Log.d(TAG, "Deleted playback $playbackId from Trakt: ${deleteResponse.code()}")
+                        // 404 = already gone.
+                        if (!deleteResponse.isSuccessful && deleteResponse.code() != 404) allOk = false
                     }
                 }
+                allOk
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (e: Exception) {
                 com.hereliesaz.illumera.crash.AppErrors.w(TAG, "Failed to delete playback from Trakt", e)
+                false
             } finally {
                 pendingDeletes.remove(normalizedId)
                 pendingDeletes.remove(localId)
@@ -1126,7 +1226,8 @@ class TraktSyncManager @Inject constructor(
                     type = type,
                     title = title,
                     poster = null,
-                    addedAt = System.currentTimeMillis()
+                    // Trakt's own listed_at, so "Recently added" is right on a fresh device too.
+                    addedAt = item.listedAt?.let { parseIsoTimestamp(it) } ?: System.currentTimeMillis()
                 )
             )
         }

@@ -29,11 +29,14 @@ import javax.inject.Singleton
 class TraktScrobbleManager @Inject constructor(
     private val traktSyncApi: TraktSyncApiService,
     private val traktAuthManager: TraktAuthManager,
-    private val dao: AddonDao
+    private val dao: AddonDao,
+    private val profileConfigurationManager: com.hereliesaz.illumera.data.profile.ProfileConfigurationManager,
+    private val historyOutbox: TraktHistoryOutbox
 ) {
     companion object {
         private const val TAG = "TraktScrobble"
         private const val MIN_SCROBBLE_INTERVAL_MS = 5_000L
+        private const val TRAKT_SCROBBLE_WATCHED_PERCENT = 80.0
     }
 
     private val pauseDebounceLock = Any()
@@ -44,7 +47,7 @@ class TraktScrobbleManager @Inject constructor(
      */
     suspend fun scrobbleStart(playbackId: String, mediaType: String, positionMs: Long, durationMs: Long) {
         Log.d(TAG, "start: id=$playbackId, type=$mediaType")
-        if (!shouldScrobble()) return
+        if (!shouldScrobble() || isUnscrobbled(playbackId)) return
         val progress = calculateProgress(positionMs, durationMs)
         val request = buildRequest(playbackId, mediaType, progress)
         if (request == null) { Log.w(TAG, "scrobbleStart: buildRequest returned null"); return }
@@ -71,6 +74,7 @@ class TraktScrobbleManager @Inject constructor(
      */
     suspend fun scrobblePause(playbackId: String, mediaType: String, positionMs: Long, durationMs: Long, force: Boolean = false) {
         Log.d(TAG, "pause: id=$playbackId, force=$force")
+        if (isUnscrobbled(playbackId)) return
         val accountKey = traktAuthManager.getAccessToken() ?: return
         if (!force && !isDebouncedOk(accountKey)) { Log.d(TAG, "scrobblePause debounced"); return }
         val progress = calculateProgress(positionMs, durationMs)
@@ -94,20 +98,39 @@ class TraktScrobbleManager @Inject constructor(
      * Called when playback stops (user exits player).
      * If progress >= threshold, Trakt automatically marks the item as watched.
      */
-    suspend fun scrobbleStop(playbackId: String, mediaType: String, positionMs: Long, durationMs: Long) {
-        if (!shouldScrobble()) return
+    suspend fun scrobbleStop(
+        playbackId: String,
+        mediaType: String,
+        positionMs: Long,
+        durationMs: Long,
+        completed: Boolean = false
+    ) {
+        if (!shouldScrobble() || isUnscrobbled(playbackId)) return
         val progress = calculateProgress(positionMs, durationMs)
         val request = buildRequest(playbackId, mediaType, progress) ?: return
 
-        withContext(Dispatchers.IO) {
-            try {
-                val response = traktSyncApi.scrobbleStop(request)
-                Log.d(TAG, "stop: ${response.code()} progress=${"%.1f".format(progress)}%")
-                if (!response.isSuccessful) Log.w(TAG, "stop error: ${response.errorBody()?.string()}")
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (e: Exception) {
-                com.hereliesaz.illumera.crash.AppErrors.w(TAG, "stop failed for $playbackId", e)
+        var accepted = false
+        try {
+            withContext(Dispatchers.IO) {
+                try {
+                    val response = traktSyncApi.scrobbleStop(request)
+                    Log.d(TAG, "stop: ${response.code()} progress=${"%.1f".format(progress)}%")
+                    if (!response.isSuccessful) Log.w(TAG, "stop error: ${response.errorBody()?.string()}")
+                    accepted = response.isSuccessful
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (e: Exception) {
+                    com.hereliesaz.illumera.crash.AppErrors.w(TAG, "stop failed for $playbackId", e)
+                }
+            }
+        } finally {
+            // Trakt only records a watch from a scrobble stop at >= 80%, and not at all when the
+            // stop failed. The player's own completion rule is authoritative: queue an explicit
+            // history add (drained by the next sync) so a finished play is never lost.
+            if (completed && (!accepted || progress < TRAKT_SCROBBLE_WATCHED_PERCENT)) {
+                profileConfigurationManager.getLastActiveProfileId()?.let {
+                    historyOutbox.mark(it, playbackId, TraktHistoryOutbox.Op.ADD)
+                }
             }
         }
     }
@@ -138,6 +161,9 @@ class TraktScrobbleManager @Inject constructor(
 
     /** Check if a playback ID has been scrobbled (for PlayerViewModel to use). */
     fun isScrobbled(playbackId: String): Boolean = scrobbledIds.containsKey(playbackId)
+
+    /** Trailers and debrid-library previews are not plays of a title: never reported, never queued. */
+    private fun isUnscrobbled(playbackId: String) = isNonScrobbleId(playbackId)
 
     private fun shouldScrobble(): Boolean = traktAuthManager.getAccessToken() != null
 
@@ -204,3 +230,7 @@ class TraktScrobbleManager @Inject constructor(
         }
     }
 }
+
+/** Ids of playbacks that must never reach Trakt (trailers, debrid library previews). */
+internal fun isNonScrobbleId(playbackId: String): Boolean =
+    playbackId.startsWith("trailer_") || playbackId.startsWith("debrid_")

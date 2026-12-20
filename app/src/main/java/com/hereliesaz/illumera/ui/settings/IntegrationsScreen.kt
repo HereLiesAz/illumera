@@ -231,7 +231,12 @@ fun IntegrationsScreen(
         // Trakt Integration Item
         IntegrationItem(
             title = "Trakt",
-            subtitle = if (state.traktConnected) "Connected" else "Not Connected",
+            subtitle = when {
+                state.traktConnected && state.traktLastError != null -> "Connected · last sync failed"
+                state.traktConnected -> "Connected"
+                state.traktReauthRequired -> "Sign-in expired · reconnect"
+                else -> "Not Connected"
+            },
             isConnected = state.traktConnected,
             onClick = { showTraktDialog = true },
             modifier = goBackModifier
@@ -462,6 +467,12 @@ fun IntegrationsScreen(
         TraktAuthDialog(
             isConnected = state.traktConnected,
             authState = state.traktAuthState,
+            reauthRequired = state.traktReauthRequired,
+            lastSyncAtMs = state.traktLastSyncAtMs,
+            lastError = state.traktLastError,
+            ratingWriteBack = state.traktRatingWriteBack,
+            onRatingWriteBackChange = viewModel::setTraktRatingWriteBack,
+            onSyncNow = { viewModel.syncLibrary() },
             onConnect = { viewModel.startTraktAuth() },
             onDisconnect = { viewModel.disconnectTrakt() },
             onDismiss = {
@@ -2697,6 +2708,12 @@ private fun DebridDialog(
 private fun TraktAuthDialog(
     isConnected: Boolean,
     authState: DeviceAuthState,
+    reauthRequired: Boolean = false,
+    lastSyncAtMs: Long? = null,
+    lastError: String? = null,
+    ratingWriteBack: Boolean = true,
+    onRatingWriteBackChange: (Boolean) -> Unit = {},
+    onSyncNow: () -> Unit = {},
     onConnect: () -> Unit,
     onDisconnect: () -> Unit,
     onDismiss: () -> Unit
@@ -2755,6 +2772,38 @@ private fun TraktAuthDialog(
                         Spacer(Modifier.width(8.dp))
                         Text("Connected to Trakt", color = MaterialTheme.colorScheme.onBackground, style = MaterialTheme.typography.bodyLarge)
                     }
+                    Text(
+                        text = when {
+                            lastSyncAtMs != null -> "Last full sync: " + android.text.format.DateUtils.getRelativeTimeSpanString(
+                                lastSyncAtMs, System.currentTimeMillis(), android.text.format.DateUtils.MINUTE_IN_MILLIS
+                            )
+                            else -> "No full sync yet this session. Changes sync automatically."
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = Color.Gray,
+                        modifier = Modifier.padding(top = 8.dp)
+                    )
+                    if (lastError != null) {
+                        Text(
+                            "Last sync problem: $lastError",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.error,
+                            modifier = Modifier.padding(top = 4.dp)
+                        )
+                    }
+
+                    Spacer(Modifier.height(16.dp))
+                    com.hereliesaz.illumera.ui.addons.VoidToggleRow(
+                        "Send Love / Like / Don't like to Trakt as ratings",
+                        ratingWriteBack,
+                        { onRatingWriteBackChange(!ratingWriteBack) }
+                    )
+                    Text(
+                        "Love = 10, Like = 8, Don't like = 2. Changing or clearing a verdict updates or removes the rating. Ratings you give on Trakt always update your verdicts here.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = Color.Gray,
+                        modifier = Modifier.padding(top = 4.dp)
+                    )
 
                     Spacer(Modifier.height(24.dp))
 
@@ -2762,6 +2811,11 @@ private fun TraktAuthDialog(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(12.dp, Alignment.End)
                     ) {
+                        IntegrationButton(
+                            text = "Sync now",
+                            onClick = onSyncNow,
+                            modifier = Modifier.width(120.dp)
+                        )
                         IntegrationButton(
                             text = "Disconnect",
                             onClick = { confirmDisconnect = true },
@@ -2779,6 +2833,14 @@ private fun TraktAuthDialog(
                 } else {
                     when (authState) {
                         is DeviceAuthState.Idle -> {
+                            if (reauthRequired) {
+                                Text(
+                                    "Trakt no longer accepts this sign-in (it expired or was revoked). Connect again to resume syncing; changes made meanwhile are kept and sent afterwards.",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.error
+                                )
+                                Spacer(Modifier.height(12.dp))
+                            }
                             Text(
                                 "Connect your Trakt account to sync your watchlist, watch history, and scrobble playback.",
                                 style = MaterialTheme.typography.bodyMedium,

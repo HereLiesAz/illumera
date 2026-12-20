@@ -163,7 +163,15 @@ fun WatchlistScreen(
     }
     // A single sorted collection: movie/show type is retained for playback,
     // not used to segregate titles into separate Library poster rows.
-    val libraryItems = remember(sortedLibrary) { sortedLibrary.map { it.item } }
+    val normalItems = remember(sortedLibrary) { sortedLibrary.map { it.item } }
+    // The Hidden filter swaps the grid's titles for this profile's hidden ones; hidden titles
+    // never appear in the normal list.
+    val hiddenItems by viewModel.hiddenItems.collectAsStateWithLifecycle()
+    var showHidden by remember(currentProfile?.id) { mutableStateOf(false) }
+    val libraryItems = if (showHidden) hiddenItems else normalItems
+    LaunchedEffect(showHidden, hiddenItems) {
+        if (showHidden) hiddenItems.take(12).forEach(viewModel::resolveHiddenArtIfNeeded)
+    }
 
     // Main-screen Back is MainRootBackHandler's: every in-screen Back action (Queue reorder
     // mode, item menus) has its own handler composed later, so it runs first.
@@ -249,8 +257,9 @@ fun WatchlistScreen(
     // A single viewport can hold many poster cells. Enqueue no more than four metadata
     // lookups per visible-key update, only for cards that are actually composed onscreen.
     // Do not eagerly resolve the first two rows: Queue/Cloud may occupy the viewport.
-    val eligibleLibraryByKey = remember(libraryItems, ambiguousIds) {
-        libraryItems.filter(::shouldEnrich).associateBy(::watchlistGridMediaKey)
+    val eligibleLibraryByKey = remember(libraryItems, ambiguousIds, showHidden) {
+        if (showHidden) emptyMap()
+        else libraryItems.filter(::shouldEnrich).associateBy(::watchlistGridMediaKey)
     }
     LaunchedEffect(viewModel.watchlistGridState, eligibleLibraryByKey) {
         combine(
@@ -324,13 +333,14 @@ fun WatchlistScreen(
                         "az" to "A–Z", "za" to "Z–A",
                         "lastwatched" to "Last watched", "watched" to "Watched",
                         "unwatched" to "Not watched", "mostwatched" to "Most watched"
-                    )
+                    ) + (if (hiddenItems.isNotEmpty() || showHidden) listOf("hidden" to "Hidden") else emptyList())
                     LazyRow(
                         horizontalArrangement = Arrangement.spacedBy(5.dp),
                         modifier = Modifier.padding(top = 5.dp)
                     ) {
                         items(modes, key = { it.first }) { mode ->
-                            val selected = sortMode == mode.first
+                            val isHiddenChip = mode.first == "hidden"
+                            val selected = if (isHiddenChip) showHidden else !showHidden && sortMode == mode.first
                             val interaction = remember { MutableInteractionSource() }
                             val focused by interaction.collectIsFocusedAsState()
                             Text(
@@ -348,10 +358,15 @@ fun WatchlistScreen(
                                         RoundedCornerShape(6.dp)
                                     )
                                     .clickable {
-                                        sortMode = mode.first
-                                        watchlistPrefs.edit().putString(
-                                            "sort_${currentProfile?.id}", mode.first
-                                        ).apply()
+                                        if (isHiddenChip) {
+                                            showHidden = true
+                                        } else {
+                                            showHidden = false
+                                            sortMode = mode.first
+                                            watchlistPrefs.edit().putString(
+                                                "sort_${currentProfile?.id}", mode.first
+                                            ).apply()
+                                        }
                                     }
                                     .focusable(interactionSource = interaction)
                                     .padding(horizontal = 8.dp, vertical = 5.dp)
@@ -363,7 +378,7 @@ fun WatchlistScreen(
             if (libraryItems.isEmpty()) {
                 item(key = "empty_library", span = { GridItemSpan(maxLineSpan) }) {
                     Text(
-                        text = "Your watchlist is empty",
+                        text = if (showHidden) "No hidden titles" else "Your watchlist is empty",
                         style = MaterialTheme.typography.titleMedium,
                         color = MaterialTheme.colorScheme.onBackground.copy(alpha = 0.5f),
                         modifier = Modifier.padding(top = 12.dp, bottom = 4.dp)
@@ -404,7 +419,12 @@ fun WatchlistScreen(
                                         } else false
                                     }
                             ) {
-                                LumeraCard(
+                                androidx.compose.runtime.CompositionLocalProvider(
+                                    com.hereliesaz.illumera.ui.components.LocalCardRemoveContext provides
+                                        if (showHidden) com.hereliesaz.illumera.ui.components.RemoveContext.Custom("Unhide") { viewModel.unhide(it) }
+                                        else com.hereliesaz.illumera.ui.components.RemoveContext.Library
+                                ) {
+LumeraCard(
                                     title = media.name,
                                     posterUrl = media.poster,
                                     mediaItem = media,
@@ -413,7 +433,8 @@ fun WatchlistScreen(
                                     isWatched = media.id in libraryWatchedIds,
                                     hasNewEpisode = media.hasNewEpisode,
                                     onFocused = {
-                                        media.takeIf(::shouldEnrich)?.let(viewModel::resolvePosterIfNeeded)
+                                        if (showHidden) viewModel.resolveHiddenArtIfNeeded(media)
+                                        else media.takeIf(::shouldEnrich)?.let(viewModel::resolvePosterIfNeeded)
                                         viewModel.lastFocusedMediaType = media.type
                                         lastFocusedKey = focusKey
                                         viewModel.lastFocusedKey = focusKey
@@ -428,6 +449,7 @@ fun WatchlistScreen(
                                         )
                                         .restorableFocusIfTracked(focusKey, focusMemory)
                                 )
+}
                 }
             }
         }

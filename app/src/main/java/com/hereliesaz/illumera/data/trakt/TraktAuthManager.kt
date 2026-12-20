@@ -18,6 +18,7 @@ import com.hereliesaz.illumera.data.profile.ProfileMutationCoordinator
 import com.hereliesaz.illumera.data.remote.TraktApiService
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -51,7 +52,10 @@ class TraktAuthManager @Inject constructor(
     private val profileConfigurationManager: ProfileConfigurationManager,
     private val profileMutationCoordinator: ProfileMutationCoordinator,
     private val dao: AddonDao,
-    private val watchlistPendingStore: TraktWatchlistPendingStore
+    private val watchlistPendingStore: TraktWatchlistPendingStore,
+    // Trakt-derived recommendation signals and queued ratings go with the connection.
+    private val signalStore: com.hereliesaz.illumera.data.recommend.TraktSignalStore,
+    private val ratingOutbox: TraktRatingOutbox
 ) {
     companion object {
         private const val TAG = "TraktAuthManager"
@@ -59,9 +63,21 @@ class TraktAuthManager @Inject constructor(
         private const val KEY_ACCESS_TOKEN = "access_token"
         private const val KEY_REFRESH_TOKEN = "refresh_token"
         private const val KEY_EXPIRES_AT = "expires_at"
+
+        /**
+         * Refreshes in flight, keyed by the refresh-token VALUE and shared by every profile and
+         * manager in the process. Forked profiles hold the same token, and Trakt rotates it on
+         * use, so two parallel refreshes with it would burn it and strand one profile.
+         */
+        private val inFlightRefreshes = java.util.concurrent.ConcurrentHashMap<String, CompletableDeferred<String?>>()
     }
 
-    private val prefs: SharedPreferences? by lazy {
+    /** Test hook: plain prefs standing in for the encrypted file. */
+    @Volatile internal var prefsOverride: SharedPreferences? = null
+
+    private val prefs: SharedPreferences? get() = prefsOverride ?: encryptedPrefs
+
+    private val encryptedPrefs: SharedPreferences? by lazy {
         try {
             createEncryptedPrefs()
         } catch (e: Exception) {
@@ -99,6 +115,13 @@ class TraktAuthManager @Inject constructor(
 
     private val _isConnected = MutableStateFlow(false)
     val isConnected: StateFlow<Boolean> = _isConnected
+
+    private val _reauthRequired = MutableStateFlow(false)
+    /**
+     * True when Trakt rejected the refresh token (revoked or expired): tokens were cleared and the
+     * user must connect again. Cleared by a successful connect, a refresh or an explicit disconnect.
+     */
+    val reauthRequired: StateFlow<Boolean> = _reauthRequired
 
     private val _authState = MutableStateFlow<DeviceAuthState>(DeviceAuthState.Idle)
     val authState: StateFlow<DeviceAuthState> = _authState
@@ -158,6 +181,7 @@ class TraktAuthManager @Inject constructor(
     fun refreshConnectionState() {
         migrateGlobalTokensToProfile()
         needsRefresh = false
+        _reauthRequired.value = false // belongs to the profile that hit it; a switch starts clean
         _isConnected.value = getAccessToken() != null
     }
 
@@ -190,6 +214,7 @@ class TraktAuthManager @Inject constructor(
                 .apply()
             if (activeProfileId() == profileId) {
                 _isConnected.value = true
+                _reauthRequired.value = false
             }
             true
         } == true
@@ -243,8 +268,15 @@ class TraktAuthManager @Inject constructor(
         }
     }
 
+    /** Erases what Trakt contributed to recommendations (ratings, hidden, history dates) and queued rating writes. */
+    private fun wipeTraktSignals(profileId: Int) {
+        runCatching { signalStore.clearTrakt(profileId) }
+        runCatching { ratingOutbox.clearProfile(profileId) }
+    }
+
     /** Clear tokens for a specific profile (e.g., when deleting the profile). */
     fun clearTokensForProfile(profileId: Int) {
+        wipeTraktSignals(profileId)
         prefs?.edit()
             ?.remove(profileKey(KEY_ACCESS_TOKEN, profileId))
             ?.remove(profileKey(KEY_REFRESH_TOKEN, profileId))
@@ -254,6 +286,63 @@ class TraktAuthManager @Inject constructor(
             _isConnected.value = false
             needsRefresh = false
         }
+    }
+
+    /**
+     * Copies one profile's Trakt tokens to another (profile fork). Both profiles then hold the
+     * same refresh token; [refreshAccessToken] and [disconnect] account for that. Returns false
+     * if secure storage is unavailable. A source with no tokens clears the target's entry.
+     */
+    fun copyTokensBetweenProfiles(sourceProfileId: Int, targetProfileId: Int): Boolean {
+        val prefs = this.prefs ?: return false
+        val access = prefs.getString(profileKey(KEY_ACCESS_TOKEN, sourceProfileId), null)
+        val refresh = prefs.getString(profileKey(KEY_REFRESH_TOKEN, sourceProfileId), null)
+        val expiresAt = prefs.getLong(profileKey(KEY_EXPIRES_AT, sourceProfileId), 0L)
+        val editor = prefs.edit()
+        if (access == null) {
+            editor.remove(profileKey(KEY_ACCESS_TOKEN, targetProfileId))
+                .remove(profileKey(KEY_REFRESH_TOKEN, targetProfileId))
+                .remove(profileKey(KEY_EXPIRES_AT, targetProfileId))
+        } else {
+            editor.putString(profileKey(KEY_ACCESS_TOKEN, targetProfileId), access)
+                .putLong(profileKey(KEY_EXPIRES_AT, targetProfileId), expiresAt)
+            if (refresh != null) editor.putString(profileKey(KEY_REFRESH_TOKEN, targetProfileId), refresh)
+            else editor.remove(profileKey(KEY_REFRESH_TOKEN, targetProfileId))
+        }
+        editor.apply()
+        return true
+    }
+
+    /** True when [profileId] has Trakt tokens stored. */
+    fun hasTokensForProfile(profileId: Int): Boolean =
+        prefs?.getString(profileKey(KEY_ACCESS_TOKEN, profileId), null) != null
+
+    /**
+     * Profile ids other than [exceptProfileId] whose entry for [key] equals [value]. Forked
+     * profiles share a token pair, so a rotation or revocation must account for them.
+     */
+    private fun otherProfilesHolding(key: String, value: String, exceptProfileId: Int): List<Int> {
+        val prefix = "${key}_"
+        return prefs?.all.orEmpty().mapNotNull { (k, v) ->
+            if (v == value && k.startsWith(prefix)) k.removePrefix(prefix).toIntOrNull() else null
+        }.filter { it != exceptProfileId }
+    }
+
+    /**
+     * Trakt rotates the refresh token on every refresh, which invalidates the consumed one for
+     * every profile that copied it. Hand the new pair to all of them.
+     */
+    private fun propagateRotatedTokens(consumedRefreshToken: String, response: TraktTokenResponse, exceptProfileId: Int) {
+        val prefs = this.prefs ?: return
+        val holders = otherProfilesHolding(KEY_REFRESH_TOKEN, consumedRefreshToken, exceptProfileId)
+        if (holders.isEmpty()) return
+        val editor = prefs.edit()
+        holders.forEach { id ->
+            editor.putString(profileKey(KEY_ACCESS_TOKEN, id), response.accessToken)
+                .putString(profileKey(KEY_REFRESH_TOKEN, id), response.refreshToken)
+                .putLong(profileKey(KEY_EXPIRES_AT, id), response.createdAt + response.expiresIn)
+        }
+        editor.apply()
     }
 
     // ── Device Code Auth Flow ──
@@ -369,6 +458,34 @@ class TraktAuthManager @Inject constructor(
     suspend fun refreshAccessToken(): String? {
         val profileId = activeProfileId() ?: return null
         val refreshToken = getRefreshToken(profileId) ?: return null
+        val mine = CompletableDeferred<String?>()
+        val running = inFlightRefreshes.putIfAbsent(refreshToken, mine)
+        // Another profile (or request) is already spending this refresh token: wait for its
+        // result; rotation hands the new pair to every holder (see propagateRotatedTokens).
+        if (running != null) {
+            val shared = running.await()
+            if (shared != null) return shared
+            // The leader may have returned null only because the UI moved to another profile
+            // while it ran. If rotation then handed this profile a new pair, use it.
+            val stored = getRefreshToken(profileId)
+            return if (stored != null && stored != refreshToken) getAccessToken(profileId) else null
+        }
+        return try {
+            val result = refreshWith(profileId, refreshToken)
+            mine.complete(result)
+            result
+        } catch (t: Throwable) {
+            mine.complete(null)
+            throw t
+        } finally {
+            inFlightRefreshes.remove(refreshToken, mine)
+        }
+    }
+
+    private suspend fun refreshWith(profileId: Int, refreshToken: String): String? {
+        // A sibling profile may have spent this token between the caller's read and now.
+        val current = getRefreshToken(profileId)
+        if (current != null && current != refreshToken) return getAccessToken(profileId)
         return try {
             val response = traktApi.refreshToken(
                 mapOf(
@@ -386,8 +503,10 @@ class TraktAuthManager @Inject constructor(
                 // profiles while the request was in flight, otherwise that profile can
                 // be permanently stranded with a consumed refresh token.
                 if (!saveTokens(body, profileId)) return null
+                propagateRotatedTokens(refreshToken, body, profileId)
                 if (activeProfileId() != profileId) return null
                 needsRefresh = false
+                _reauthRequired.value = false
                 Log.i(TAG, "Token refreshed successfully")
                 body.accessToken
             } else {
@@ -396,9 +515,16 @@ class TraktAuthManager @Inject constructor(
                 val invalidGrant = response.code() == 400 &&
                     runCatching { response.errorBody()?.string() }.getOrNull()
                         ?.contains("invalid_grant") == true
+                val stored = getRefreshToken(profileId)
+                if (stored != null && stored != refreshToken) {
+                    // A forked sibling already rotated the shared token and handed us the new
+                    // pair: the one we sent is merely consumed, not revoked. Keep the session.
+                    return getAccessToken(profileId)
+                }
                 if (response.code() == 401 || response.code() == 403 || invalidGrant) {
                     // Refresh token is also invalid — user needs to re-authenticate
                     clearTokens(profileId)
+                    if (activeProfileId() == profileId) _reauthRequired.value = true
                 }
                 null
             }
@@ -413,7 +539,10 @@ class TraktAuthManager @Inject constructor(
     suspend fun disconnect() {
         val profileId = activeProfileId()
         val token = profileId?.let(::getAccessToken)
-        if (token != null) {
+        // A forked profile holds the same tokens; revoking them would sign it out too.
+        val sharedWithOtherProfile = profileId != null && token != null &&
+            otherProfilesHolding(KEY_ACCESS_TOKEN, token, profileId).isNotEmpty()
+        if (token != null && !sharedWithOtherProfile) {
             try {
                 traktApi.revokeToken(
                     mapOf(
@@ -427,6 +556,8 @@ class TraktAuthManager @Inject constructor(
             }
         }
         clearTokens(profileId)
+        profileId?.let(::wipeTraktSignals)
+        _reauthRequired.value = false
         deviceAuthJob?.cancel()
         _authState.value = DeviceAuthState.Idle
     }

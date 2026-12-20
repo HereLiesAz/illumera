@@ -24,8 +24,14 @@ class SearchViewModel @Inject constructor(
     private val repository: AddonRepository,
     private val dao: AddonDao,
     private val profileConfigurationManager: ProfileConfigurationManager,
-    private val torrentClaw: TorrentClawIntegration
+    private val torrentClaw: TorrentClawIntegration,
+    hiddenTitlesStore: com.hereliesaz.illumera.data.taste.HiddenTitlesStore,
+    // Public Trakt search (client id only): ranks and completes the addon results, signed in or out.
+    private val traktPublic: com.hereliesaz.illumera.data.trakt.TraktPublicRepository
 ) : ViewModel() {
+
+    /** Titles the viewer removed with the card menu; the screen leaves them out of results. */
+    val hiddenIds: StateFlow<Set<String>> = hiddenTitlesStore.ids
 
     companion object {
         // Below this length a query is still likely a fragment of what the user meant to
@@ -147,10 +153,14 @@ class SearchViewModel @Inject constructor(
                 DebridResult.Failure("TorrentClaw unavailable")
             }
             val clawResults = (claw as? DebridResult.Success)?.value.orEmpty()
-            if (addons == null && clawResults.isEmpty()) {
+            // Trakt's public search only ever adds to what the providers found: it never makes a
+            // search fail, and it is skipped for fragments too short to mean anything.
+            val trakt = if (query.trim().length >= MIN_QUERY_LENGTH_TO_REMEMBER) traktTitles(query) else emptyList()
+            if (addons == null && clawResults.isEmpty() && trakt.isEmpty()) {
                 throw IllegalStateException("Search providers unavailable")
             }
-            val results = (addons.orEmpty() + clawResults).distinctBy { it.type to it.id }
+            val found = (addons.orEmpty() + clawResults).distinctBy { it.type to it.id }
+            val results = mergeTraktSearch(found, trakt) { title -> resolveTraktTitle(title) }
             val movies = results.filter { it.type == "movie" }
             val series = results.filter { it.type == "series" }
             _state.value = _state.value.copy(
@@ -169,6 +179,27 @@ class SearchViewModel @Inject constructor(
             throw cancelled
         } catch (e: Exception) {
             _state.value = _state.value.copy(isLoading = false, searchFailed = true, completedQuery = query)
+        }
+    }
+
+    private suspend fun traktTitles(query: String): List<com.hereliesaz.illumera.data.trakt.TraktTitle> = try {
+        traktPublic.search(query)
+    } catch (cancelled: CancellationException) {
+        throw cancelled
+    } catch (_: Exception) {
+        emptyList()
+    }
+
+    /** A Trakt-only title as a card, with art and metadata from the installed addons; null if none know it. */
+    private suspend fun resolveTraktTitle(title: com.hereliesaz.illumera.data.trakt.TraktTitle): MetaItem? {
+        val id = title.ids.imdb?.takeIf { it.startsWith("tt") } ?: return null
+        return try {
+            kotlinx.coroutines.withTimeoutOrNull(3_000L) { repository.resolveMetaDetails(title.type, id) }
+                ?.takeIf { it.name.isNotBlank() }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            null
         }
     }
 
@@ -202,4 +233,28 @@ class SearchViewModel @Inject constructor(
         searchJob?.cancel()
         searchJob = viewModelScope.launch { performSearch(query) }
     }
+}
+
+/**
+ * Folds Trakt's search ranking into [found] (addon / TorrentClaw results): titles Trakt also
+ * returned move to the front in Trakt's order, the rest keep their order after them, and up to
+ * [maxExtras] Trakt titles no provider returned are appended when [resolve] can build a card for
+ * them (IMDb id required, so they open like any other result).
+ */
+internal suspend fun mergeTraktSearch(
+    found: List<MetaItem>,
+    trakt: List<com.hereliesaz.illumera.data.trakt.TraktTitle>,
+    maxExtras: Int = 4,
+    resolve: suspend (com.hereliesaz.illumera.data.trakt.TraktTitle) -> MetaItem?
+): List<MetaItem> {
+    if (trakt.isEmpty()) return found
+    val rank = HashMap<String, Int>()
+    trakt.forEachIndexed { i, t -> t.ids.imdb?.let { rank.putIfAbsent(it, i) } }
+    val (matched, rest) = found.partition { it.id in rank }
+    val extras = trakt
+        .filter { t -> t.ids.imdb != null && found.none { it.id == t.ids.imdb } }
+        .take(maxExtras)
+        .mapNotNull { resolve(it) }
+        .distinctBy { it.type to it.id }
+    return matched.sortedBy { rank[it.id] } + rest + extras.filter { e -> found.none { it.id == e.id } }
 }

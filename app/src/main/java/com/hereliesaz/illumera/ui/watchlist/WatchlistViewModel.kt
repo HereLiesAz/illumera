@@ -7,6 +7,13 @@ import com.hereliesaz.illumera.data.model.WatchlistEntity
 import com.hereliesaz.illumera.data.model.stremio.MetaItem
 import com.hereliesaz.illumera.data.profile.ProfileConfigurationManager
 import com.hereliesaz.illumera.data.repository.AddonRepository
+import com.hereliesaz.illumera.data.taste.HiddenTitle
+import com.hereliesaz.illumera.data.taste.TitleRemovalService
+import com.hereliesaz.illumera.data.taste.baseTitleId
+import com.hereliesaz.illumera.data.taste.titleAliases
+import com.hereliesaz.illumera.data.taste.withoutHidden
+import com.hereliesaz.illumera.data.trakt.TraktIntegration
+import com.hereliesaz.illumera.ui.components.MediaActionTarget
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -44,13 +51,90 @@ internal fun shouldAttemptWatchlistMetadata(
     return true
 }
 
+/** The Library's Hidden filter: one card per hidden entry; ids/names/art fall back gracefully. */
+internal fun hiddenEntriesToItems(entries: List<HiddenTitle>, art: Map<String, MetaItem>): List<MetaItem> =
+    entries.map { e ->
+        val extra = art[e.key]
+        MetaItem(
+            id = e.key,
+            type = if (e.type == "movie") "movie" else "series",
+            name = e.title?.takeIf { it.isNotBlank() } ?: extra?.name?.takeIf { it.isNotBlank() } ?: e.key,
+            poster = e.poster?.takeIf { it.isNotBlank() } ?: extra?.poster?.takeIf { it.isNotBlank() },
+            background = extra?.background,
+            releaseInfo = extra?.releaseInfo
+        )
+    }.sortedBy { it.name.lowercase() }
+
+/** Library entries whose id, under any alias, is not hidden. */
+internal fun withoutHiddenLibraryEntries(
+    entries: List<WatchlistViewModel.LibraryEntry>,
+    hidden: Set<String>
+): List<WatchlistViewModel.LibraryEntry> = entries.withoutHidden(hidden) { it.item.id }
+
+/** Every id of the hidden entry that [id] names (any alias); [id] itself when it has no entry. */
+internal fun hiddenIdsFor(entries: List<HiddenTitle>, id: String): List<String> {
+    val aliases = titleAliases(baseTitleId(id))
+    val match = entries.firstOrNull { e -> e.ids.flatMap(::titleAliases).any { it in aliases } }
+    return match?.ids ?: listOf(id)
+}
+
 @OptIn(ExperimentalCoroutinesApi::class)
 @HiltViewModel
 class WatchlistViewModel @Inject constructor(
     private val dao: AddonDao,
     private val repository: AddonRepository,
-    private val profileConfigurationManager: ProfileConfigurationManager
+    private val profileConfigurationManager: ProfileConfigurationManager,
+    private val titleRemovalService: TitleRemovalService,
+    private val traktIntegration: TraktIntegration
 ) : ViewModel() {
+
+    private val hiddenArt = MutableStateFlow<Map<String, MetaItem>>(emptyMap())
+    private val hiddenResolveInFlight: MutableSet<String> = java.util.concurrent.ConcurrentHashMap.newKeySet()
+
+    /** The active profile's hidden titles as cards (the Library's "Hidden" filter). */
+    val hiddenItems: StateFlow<List<MetaItem>> = combine(titleRemovalService.hiddenEntries, hiddenArt) { entries, art ->
+        hiddenEntriesToItems(entries, art)
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(stopTimeoutMillis = 0L, replayExpirationMillis = 0L), emptyList())
+
+    /**
+     * Older hides stored no name or poster: resolve them once from TMDB/addon meta by id and cache
+     * the result on the entry, so later opens need no lookup.
+     */
+    fun resolveHiddenArtIfNeeded(item: MetaItem) {
+        if (!item.poster.isNullOrBlank() && item.name != item.id) return
+        if (!hiddenResolveInFlight.add(item.id)) return
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                metadataResolveSlots.withPermit {
+                    val meta = repository.resolveMetaDetails(item.type, item.id)
+                    if (meta != null) {
+                        hiddenArt.update { it + (item.id to meta) }
+                        titleRemovalService.rememberHiddenArt(
+                            item.id, meta.name.takeIf { it.isNotBlank() }, meta.poster?.takeIf { it.isNotBlank() }
+                        )
+                    } else {
+                        // Keep it in flight: a title that cannot resolve is not retried this session.
+                        return@withPermit
+                    }
+                }
+                hiddenResolveInFlight.remove(item.id)
+            } catch (error: CancellationException) {
+                hiddenResolveInFlight.remove(item.id)
+                throw error
+            } catch (_: Exception) {
+            }
+        }
+    }
+
+    /** The Hidden filter's "Unhide": drops the local hide (all aliases) and queues the account side. */
+    fun unhide(target: MediaActionTarget) {
+        val entries = titleRemovalService.hiddenEntries.value
+        val ids = hiddenIdsFor(entries, target.id)
+        val type = if (target.type == "movie") "movie" else "series"
+        titleRemovalService.unhide(ids)
+        val disliked = titleRemovalService.isDisliked(ids + target.id)
+        viewModelScope.launch(Dispatchers.IO) { traktIntegration.unhideTitle(ids, type, disliked) }
+    }
 
     // Touched from Main (resolvePosterIfNeeded) and IO (the launch's finally) — must be concurrent.
     private val resolveInFlight: MutableSet<String> = java.util.concurrent.ConcurrentHashMap.newKeySet()
@@ -94,8 +178,9 @@ class WatchlistViewModel @Inject constructor(
         .flatMapLatest { profileId ->
             if (profileId == null) flowOf(emptyList())
             else combine(
-                dao.getWatchlist(profileId), dao.getWatchHistory(), enrichedLibraryMetas
-            ) { saved, history, enrichment ->
+                dao.getWatchlist(profileId), dao.getWatchHistory(), enrichedLibraryMetas,
+                titleRemovalService.hiddenIds
+            ) { saved, history, enrichment, hidden ->
                 fun enriched(item: MetaItem): MetaItem {
                     val extra = enrichment["$profileId:${item.type}:${item.id}"] ?: return item
                     return item.copy(
@@ -133,7 +218,8 @@ class WatchlistViewModel @Inject constructor(
                 val savedEntries = saved.map { item ->
                     LibraryEntry(enriched(item.toMetaItem()), item.addedAt, 0L, false, 0)
                 }
-                aggregateLibraryEntries(savedEntries + historyEntries)
+                // Hidden titles live behind the Library's Hidden filter, never in the normal list.
+                withoutHiddenLibraryEntries(aggregateLibraryEntries(savedEntries + historyEntries), hidden)
             }
         }.stateIn(
             viewModelScope,

@@ -138,8 +138,8 @@ fun QueueSection(
     onQueueFocused: (String?) -> Unit = {}
 ) {
     val queueState by queueManager.state.collectAsStateWithLifecycle()
-    val tastes by hiltViewModel<com.hereliesaz.illumera.ui.components.MediaActionsViewModel>()
-        .tastes.collectAsStateWithLifecycle()
+    val mediaActions = hiltViewModel<com.hereliesaz.illumera.ui.components.MediaActionsViewModel>()
+    val tastes by mediaActions.tastes.collectAsStateWithLifecycle()
     // "Don't like" takes a suggestion off screen at once; QueueManager keeps it out of refills.
     val state = remember(queueState, tastes) {
         queueState.copy(suggestions = queueState.suggestions.filterNot {
@@ -293,7 +293,7 @@ fun QueueSection(
                 onMoveSuggestion = { item, targetIndex ->
                     queueManager.moveSuggestion(item.stableKey, targetIndex)
                 },
-                onRemoveSuggestion = { item ->
+                onRemoveItem = { item ->
                     scope.launch {
                         queueManager.removeSuggestion(item.stableKey)
                         queueManager.ensureSuggestions()
@@ -304,6 +304,12 @@ fun QueueSection(
                         icon = Icons.Default.ThumbDown,
                         contentDescription = "Less like this",
                         onClick = {
+                            // The thumbs are the Don't like / Like verdicts (and so the Trakt rating
+                            // and hidden-from-recommendations write), not a queue-only flag.
+                            mediaActions.setTaste(
+                                com.hereliesaz.illumera.ui.components.MediaActionTarget.fromMeta(item.toMetaItem()),
+                                com.hereliesaz.illumera.data.taste.Taste.DISLIKE
+                            )
                             scope.launch {
                                 queueManager.rateSuggestion(item.stableKey, -1)
                                 queueManager.removeSuggestion(item.stableKey)
@@ -315,7 +321,17 @@ fun QueueSection(
                     VoidIconButton(
                         icon = Icons.Default.ThumbUp,
                         contentDescription = "More like this",
-                        onClick = { queueManager.rateSuggestion(item.stableKey, 1) },
+                        onClick = {
+                            queueManager.rateSuggestion(item.stableKey, 1)
+                            val current = tastes[item.toMetaItem().id]?.taste
+                            // A Love already says more than a thumbs-up; keep it.
+                            if (current != com.hereliesaz.illumera.data.taste.Taste.LOVE) {
+                                mediaActions.setTaste(
+                                    com.hereliesaz.illumera.ui.components.MediaActionTarget.fromMeta(item.toMetaItem()),
+                                    com.hereliesaz.illumera.data.taste.Taste.LIKE
+                                )
+                            }
+                        },
                         isActive = item.rating > 0
                     )
                 }
@@ -343,6 +359,8 @@ fun QueueSection(
                 onOpenItem = onOpenItem,
                 focusedKey = focusedQueueKey,
                 onFocused = onQueueFocused,
+                // Long-press offers Remove here too, same as the Remove button and the suggestions.
+                onRemoveItem = { item -> queueManager.remove(item.stableKey) },
                 actions = { item, index ->
                     VoidIconButton(
                         icon = Icons.Default.ArrowUpward,
@@ -424,7 +442,7 @@ fun QueuePreferencesSettings(
                 }
             )
             QueueOption(
-                label = "Trakt",
+                label = "Recommendations",
                 checked = QueueSuggestionSource.TRAKT in state.preferences.suggestionSources,
                 onCheckedChange = { enabled ->
                     queueManager.setSuggestionSource(QueueSuggestionSource.TRAKT, enabled)
@@ -506,7 +524,7 @@ private fun QueueCardRow(
     focusedKey: String? = null,
     onFocused: (String) -> Unit = {},
     onMoveSuggestion: ((QueueItem, Int) -> Unit)? = null,
-    onRemoveSuggestion: ((QueueItem) -> Unit)? = null,
+    onRemoveItem: ((QueueItem) -> Unit)? = null,
     actions: @Composable (QueueItem, Int) -> Unit
 ) {
     // Nothing to show: render nothing, so the empty row neither shows nor traps focus.
@@ -580,7 +598,7 @@ private fun QueueCardRow(
                             modifier = Modifier.focusRequester(cardFocusRequester),
                             onFocused = { onFocused(item.stableKey) },
                             onRemotePressChanged = { remotePressHeld = it },
-                            onLongClick = if (onMoveSuggestion != null || onRemoveSuggestion != null) {
+                            onLongClick = if (onMoveSuggestion != null || onRemoveItem != null) {
                                 { menuExpanded = true }
                             } else null
                         )
@@ -600,13 +618,13 @@ private fun QueueCardRow(
                                     }
                                 )
                             }
-                            if (onRemoveSuggestion != null) {
+                            if (onRemoveItem != null) {
                                 DropdownMenuItem(
-                                    text = { Text("Remove from queue") },
+                                    text = { Text("Remove") },
                                     onClick = {
                                         menuExpanded = false
                                         movingKey = null
-                                        onRemoveSuggestion(item)
+                                        onRemoveItem(item)
                                     },
                                     leadingIcon = { Icon(Icons.Default.Delete, contentDescription = null) }
                                 )

@@ -3,6 +3,7 @@ package com.hereliesaz.illumera.ui.player
 import com.hereliesaz.illumera.data.auth.StremioLibrarySyncManager
 import com.hereliesaz.illumera.data.local.AddonDao
 import com.hereliesaz.illumera.data.model.ProfileEntity
+import com.hereliesaz.illumera.data.player.PlayerInfoPreference
 import com.hereliesaz.illumera.data.profile.ProfileConfigurationManager
 import com.hereliesaz.illumera.data.trakt.TraktScrobbleManager
 import com.hereliesaz.illumera.data.wutch.WutchManager
@@ -68,7 +69,8 @@ class PlayerViewModelTest {
             wutchManager = mockk<WutchManager>(relaxed = true),
             stremioLibrarySyncManager = mockk<StremioLibrarySyncManager>(relaxed = true),
             profileConfigurationManager = profileManager,
-            addonEvents = mockk<AddonEventDispatcher>(relaxed = true)
+            addonEvents = mockk<AddonEventDispatcher>(relaxed = true),
+            playerInfoPreference = mockk<PlayerInfoPreference>(relaxed = true)
         )
         advanceUntilIdle()
 
@@ -98,7 +100,8 @@ class PlayerViewModelTest {
             wutchManager = mockk<WutchManager>(relaxed = true),
             stremioLibrarySyncManager = mockk<StremioLibrarySyncManager>(relaxed = true),
             profileConfigurationManager = profileManager,
-            addonEvents = mockk<AddonEventDispatcher>(relaxed = true)
+            addonEvents = mockk<AddonEventDispatcher>(relaxed = true),
+            playerInfoPreference = mockk<PlayerInfoPreference>(relaxed = true)
         )
         coEvery {
             profileManager.withActiveProfileRuntime<Boolean>(1, any())
@@ -119,6 +122,40 @@ class PlayerViewModelTest {
     }
 
     @Test
+    fun rewatchInProgressKeepsWatchedTrue() = runTest(dispatcher) {
+        val viewModel = PlayerViewModel(
+            dao = dao,
+            traktScrobbleManager = mockk<TraktScrobbleManager>(relaxed = true),
+            wutchManager = mockk<WutchManager>(relaxed = true),
+            stremioLibrarySyncManager = mockk<StremioLibrarySyncManager>(relaxed = true),
+            profileConfigurationManager = profileManager,
+            addonEvents = mockk<AddonEventDispatcher>(relaxed = true),
+            playerInfoPreference = mockk<PlayerInfoPreference>(relaxed = true)
+        )
+        coEvery { profileManager.withActiveProfileRuntime<Boolean>(1, any()) } coAnswers {
+            secondArg<suspend () -> Boolean>().invoke()
+        }
+        val previous = com.hereliesaz.illumera.data.model.WatchHistoryEntity(
+            id = "tt1", title = "Movie", poster = null, position = 3_600_000L, duration = 3_600_000L,
+            lastWatched = 1L, type = "movie", watched = true, scrobbled = true
+        )
+        coEvery { dao.getHistoryItem("tt1") } returns previous
+        val written = mutableListOf<com.hereliesaz.illumera.data.model.WatchHistoryEntity>()
+        coEvery { dao.upsertHistory(capture(written)) } returns Unit
+
+        // Replay only 10 minutes of a movie already watched to the end.
+        assertTrue(
+            viewModel.persistProgressForProfile(
+                ownerProfileId = 1, id = "tt1", type = "movie", title = "Movie", poster = null,
+                position = 600_000L, duration = 3_600_000L
+            )
+        )
+
+        assertTrue(written.single().watched)
+        assertTrue(written.single().scrobbled)
+    }
+
+    @Test
     fun invalidStoredThresholdIsClampedToSupportedRange() = runTest(dispatcher) {
         profileOne.value = profileOne.value.copy(watchedThreshold = 5)
         val viewModel = PlayerViewModel(
@@ -127,7 +164,8 @@ class PlayerViewModelTest {
             wutchManager = mockk<WutchManager>(relaxed = true),
             stremioLibrarySyncManager = mockk<StremioLibrarySyncManager>(relaxed = true),
             profileConfigurationManager = profileManager,
-            addonEvents = mockk<AddonEventDispatcher>(relaxed = true)
+            addonEvents = mockk<AddonEventDispatcher>(relaxed = true),
+            playerInfoPreference = mockk<PlayerInfoPreference>(relaxed = true)
         )
         advanceUntilIdle()
 
@@ -152,7 +190,8 @@ class PlayerViewModelTest {
             wutchManager = wutch,
             stremioLibrarySyncManager = mockk<StremioLibrarySyncManager>(relaxed = true),
             profileConfigurationManager = profileManager,
-            addonEvents = mockk<AddonEventDispatcher>(relaxed = true)
+            addonEvents = mockk<AddonEventDispatcher>(relaxed = true),
+            playerInfoPreference = mockk<PlayerInfoPreference>(relaxed = true)
         )
         viewModel.ioDispatcher = dispatcher
 

@@ -1,5 +1,6 @@
 package com.hereliesaz.illumera
 
+import com.hereliesaz.illumera.data.taste.hidesId
 import android.content.Intent
 import android.net.Uri
 import android.os.Build
@@ -96,6 +97,7 @@ import com.hereliesaz.illumera.ui.player.PlayerScreen
 import com.hereliesaz.illumera.ui.playback.PlaybackNav
 import com.hereliesaz.illumera.ui.playback.PlaybackOrigin
 import com.hereliesaz.illumera.ui.playback.PlaybackSessionViewModel
+import com.hereliesaz.illumera.ui.playback.playerInfoFor
 import com.hereliesaz.illumera.ui.playback.buildPlayerSourceOption
 import com.hereliesaz.illumera.ui.playback.toPlayerSubtitleSources
 import com.hereliesaz.illumera.ui.player.base.NextEpisodeInfo
@@ -867,6 +869,11 @@ class MainActivity : ComponentActivity(), com.hereliesaz.illumera.ui.browser.InA
                     com.hereliesaz.illumera.ui.audio.LocalNavigationSounds provides navigationSounds,
                     LocalRoundCorners provides roundCorners,
                     LocalHubRoundCorners provides hubRoundCorners,
+                    // ONE shimmer clock for the whole app: every screen's art-less cards and
+                    // placeholders (Home, Shows, Movies, Search, Watchlist, grids, Details...)
+                    // sweep in unison. Screens must not start their own.
+                    com.hereliesaz.illumera.ui.components.LocalShimmerPhase provides
+                        com.hereliesaz.illumera.ui.components.rememberShimmerPhase(),
                     // "More like this" from any card menu or Details page.
                     com.hereliesaz.illumera.ui.components.LocalOpenMoreLikeThis provides { likeType, likeId, likeTitle ->
                         BackStackOps.openMoreLikeThis(backStack, likeType, likeId, likeTitle)
@@ -909,6 +916,8 @@ class MainActivity : ComponentActivity(), com.hereliesaz.illumera.ui.browser.InA
                         // Grid items. Title and config id travel in GridKey; the items stay in
                         // memory here (MetaItem isn't saveable).
                         var gridViewItems by remember { mutableStateOf<List<MetaItem>>(emptyList()) }
+                        // The main screen the open grid came from ("home", "movies", "series"): Hide Watched defaults to on only for Home.
+                        var gridSourceTab by remember { mutableStateOf("home") }
 
                         // Focus Traffic Control
                         val drawerRequesters = remember { NavDestination.entries.associateWith { FocusRequester() } }
@@ -1001,6 +1010,7 @@ class MainActivity : ComponentActivity(), com.hereliesaz.illumera.ui.browser.InA
                                     onMovieClick = openDetailsFor,
                                     onViewMore = { title, items, configId ->
                                         gridViewItems = items
+                                        gridSourceTab = tab
                                         BackStackOps.openGrid(backStack, title, configId)
                                     }
                                 )
@@ -1068,6 +1078,7 @@ class MainActivity : ComponentActivity(), com.hereliesaz.illumera.ui.browser.InA
                                     onMovieClick = openDetailsFor,
                                     onViewMore = { title, items ->
                                         gridViewItems = items
+                                        gridSourceTab = "search"
                                         BackStackOps.openGrid(backStack, title, "")
                                     },
                                     entryRequester = searchEntryRequester,
@@ -1134,9 +1145,31 @@ class MainActivity : ComponentActivity(), com.hereliesaz.illumera.ui.browser.InA
                             }
                             // The grid keeps its place (a saveable grid state and its FocusMemory)
                             // in this entry while Details pages open over it; it goes with the entry.
+                            // The grid observes removals: hidden / disliked titles leave it at once, and the
+                            // Continue Watching grid is rebuilt from history so a dismissed title goes too.
+                            val vmState by gridVm.state.collectAsState()
+                            val liveGridItems = remember(
+                                gridViewItems, gridViewTitle, vmState.dislikedIds, vmState.history,
+                                vmState.seriesNextUp, vmState.dismissedContinueWatching
+                            ) {
+                                if (gridViewTitle == "Continue Watching") {
+                                    com.hereliesaz.illumera.ui.home.buildContinueWatchingItems(
+                                        vmState.history, vmState.seriesNextUp, vmState.dismissedContinueWatching
+                                    )
+                                } else gridViewItems.filterNot { vmState.dislikedIds.hidesId(it.id) }
+                            }
+                            val gridHideOverrides by gridVm.hideWatchedRows.collectAsState()
+                            val gridEyeShown = gridViewConfigId.isNotEmpty() &&
+                                gridViewTitle != "Continue Watching" && gridSourceTab != "search"
+                            val gridWatchedFilter = remember(gridHideOverrides, gridSourceTab, gridEyeShown, gridVm) {
+                                if (!gridEyeShown) null
+                                else com.hereliesaz.illumera.ui.home.RowWatchedFilter(
+                                    gridHideOverrides, gridSourceTab == "home", gridVm::setRowHideWatched
+                                )
+                            }
                             GridViewScreen(
                                 title = gridViewTitle,
-                                items = gridViewItems,
+                                items = liveGridItems,
                                 onMovieClick = openDetailsFor,
                                 onBack = { BackStackOps.pop(backStack) },
                                 onLoadMore = {
@@ -1147,10 +1180,12 @@ class MainActivity : ComponentActivity(), com.hereliesaz.illumera.ui.browser.InA
                                 watchedIds = gridVm.state.collectAsState().value.watchedIds,
                                 externalEntryRequester = gridEntryRequester,
                                 sortable = gridViewConfigId.startsWith("streaming:"),
-                                originalKeys = originalKeys
+                                originalKeys = originalKeys,
+                                // Hide Watched eye, shared with the rows' per-row choice (by config id).
+                                watchedFilter = gridWatchedFilter,
+                                watchedRowId = gridViewConfigId.takeIf { gridEyeShown }
                             )
                             // Sync gridViewItems when ViewModel state updates (after loadMoreItems)
-                            val vmState by gridVm.state.collectAsState()
                             LaunchedEffect(vmState.rows) {
                                 if (gridViewConfigId.isNotEmpty()) {
                                     val updatedRow = vmState.rows.find { it.configId == gridViewConfigId }
@@ -1180,8 +1215,21 @@ class MainActivity : ComponentActivity(), com.hereliesaz.illumera.ui.browser.InA
                                 showId = detailsVm.state.value.streamId(detailsKey.id),
                                 title = seriesTitle.ifBlank { detailsKey.title },
                                 poster = resolvedPoster,
-                                logo = logo.ifBlank { detailsKey.logo }
+                                logo = logo.ifBlank { detailsKey.logo },
+                                info = playerInfoFor(
+                                    detailsVm.state.value,
+                                    title = seriesTitle.ifBlank { detailsKey.title }
+                                )
                             )
+                            // The info panel of a title this page started follows the page's metadata as
+                            // TMDB enrichment (release date, cast, overview) arrives mid-playback.
+                            val infoDetailsState by detailsVm.state.collectAsState()
+                            LaunchedEffect(infoDetailsState.meta, infoDetailsState.tmdbEnrichment) {
+                                session.refreshPlaybackInfo(
+                                    detailsKey.playbackOwnerTag,
+                                    playerInfoFor(infoDetailsState, detailsKey.title)
+                                )
+                            }
                             DetailsScreen(
                                 type = detailsKey.type,
                                 id = detailsKey.id,
@@ -1209,7 +1257,8 @@ class MainActivity : ComponentActivity(), com.hereliesaz.illumera.ui.browser.InA
                                         episodes = episodes,
                                         replayFromBeginning = replayFromBeginning,
                                         playerPreference = currentProfile?.playerPreference,
-                                        persistProfileState = mainViewModel::persistActiveProfileState
+                                        persistProfileState = mainViewModel::persistActiveProfileState,
+                                        queueAutoPlayId = detailsKey.queueAutoPlayId.orEmpty()
                                     )
                                 },
                                 onAddToQueue = { queueManager.add(it) },
@@ -1301,6 +1350,17 @@ class MainActivity : ComponentActivity(), com.hereliesaz.illumera.ui.browser.InA
                             val isSeries = session.isSeriesPlayback
                             val autoplayNext = session.autoplayNextEnabled(currentProfile?.autoplayNextEpisode == true)
                             val queueSingleEpisode = session.isQueueSingleEpisode
+                            // A failed list recovery is retried (a few times, backing off) while the
+                            // episode plays, so the next episode exists by the time it ends.
+                            LaunchedEffect(session.selectedPlaybackId, isSeries, session.currentEpisodeList.isEmpty()) {
+                                if (isSeries && session.currentEpisodeList.isEmpty()) {
+                                    for (waitMs in longArrayOf(15_000L, 45_000L, 120_000L)) {
+                                        kotlinx.coroutines.delay(waitMs)
+                                        if (session.currentEpisodeList.isNotEmpty()) break
+                                        session.retryEpisodeListRecovery()
+                                    }
+                                }
+                            }
                             val nextEpisode = remember(session.selectedPlaybackId, session.playbackSeriesId, session.currentEpisodeList, isSeries, queueSingleEpisode) {
                                 session.nextEpisode()
                             }
@@ -1385,6 +1445,7 @@ class MainActivity : ComponentActivity(), com.hereliesaz.illumera.ui.browser.InA
                                     assRendererEnabled = currentProfile?.assRendererEnabled ?: false
                                 ),
                                 skipSegmentInfo = skipSegmentInfo,
+                                playerInfo = session.playbackInfo,
                                 replayFromBeginning = session.replayFromBeginningId == session.selectedPlaybackId,
                                 nextEpisodeInfo = if (nextEpisode != null) nextEpisodeInfo else null,
                                 onAutoplayNextEpisode = if (nextEpisode != null) {
@@ -1423,7 +1484,10 @@ class MainActivity : ComponentActivity(), com.hereliesaz.illumera.ui.browser.InA
                                 onStartupSourceSelected = session::onStartupSourceSelected,
                                 onStartupOutcome = session::onStartupOutcome,
                                 onStartupTorrentFailed = session::onStartupTorrentFailed,
-                                autoFallbackEnabled = currentProfile?.autoSelectSource == true && currentProfile?.sourceAutoFallback != false,
+                                // An autoplay hand-off is automatic by definition: a dead first source must fall
+                                // through to the next one even with the profile's source fallback off.
+                                autoFallbackEnabled = (currentProfile?.autoSelectSource == true && currentProfile?.sourceAutoFallback != false) ||
+                                    (session.awaitingFirstFrameId != null && session.awaitingFirstFrameId == session.selectedPlaybackId),
                                 onSuspectSource = { status -> session.onSuspectSource(status, currentProfile) },
                                 onSourceChanged = session::onPlayerSourceChanged,
                                 debridSources = session.debridSources,
@@ -1433,7 +1497,15 @@ class MainActivity : ComponentActivity(), com.hereliesaz.illumera.ui.browser.InA
                                 onSelectSourceBeforeLoad = session::selectSourceBeforeLoad,
                                 onBack = { sessionResult -> session.end(sessionResult, currentProfile) },
                                 onPlaybackCompleted = { sessionResult ->
-                                    session.end(sessionResult, currentProfile, advanceQueue = true)
+                                    // A series episode that ended with no episode list retries
+                                    // the recovery first: a next episode may still turn up.
+                                    if (session.isSeriesPlayback && !session.isQueueSingleEpisode &&
+                                        session.currentEpisodeList.isEmpty()
+                                    ) {
+                                        session.completeWithEpisodeRecovery(sessionResult, currentProfile)
+                                    } else {
+                                        session.end(sessionResult, currentProfile, advanceQueue = true)
+                                    }
                                 }
                             )
                             }

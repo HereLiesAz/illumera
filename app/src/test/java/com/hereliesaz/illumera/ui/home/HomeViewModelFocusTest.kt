@@ -37,6 +37,10 @@ class HomeViewModelFocusTest {
         every { profiles.activeProfileId } returns MutableStateFlow(null)
         val taste = mockk<TasteStore>(relaxed = true)
         every { taste.entries } returns MutableStateFlow(emptyMap())
+        val hidden = mockk<com.hereliesaz.illumera.data.taste.HiddenTitlesStore>(relaxed = true)
+        every { hidden.ids } returns MutableStateFlow(emptySet())
+        val dismissals = mockk<com.hereliesaz.illumera.data.taste.ContinueWatchingDismissals>(relaxed = true)
+        every { dismissals.dismissed } returns MutableStateFlow(emptyMap())
         viewModel = HomeViewModel(
             repository = mockk(relaxed = true),
             dao = mockk(relaxed = true),
@@ -49,6 +53,8 @@ class HomeViewModelFocusTest {
             similarTitlesEngine = mockk(relaxed = true),
             tasteStore = taste,
             personalRowPrefs = mockk(relaxed = true),
+            hiddenTitlesStore = hidden,
+            continueWatchingDismissals = dismissals,
             memoryMonitor = mockk(relaxed = true)
         )
         // The screen in front, so its focus is the one remembered.
