@@ -1862,18 +1862,7 @@ private fun PlayerControlsOverlay(
                         )
                     }
 
-                    // Exit directly to the current title's Details, never the sources
-                    // panel or the next queue item.
-                    ControlButton(
-                        icon = Icons.Default.Close,
-                        contentDescription = "Exit player",
-                        onClick = onExitPlayer,
-                        onFocused = onResetHideTimer,
-                        buttonSize = 44.dp,
-                        iconSize = 20.dp
-                    )
-
-                    // Last in the row: shows or hides the info panel for every video.
+                    // Shows or hides the info panel for every video.
                     if (showInfoControl) {
                         ControlButton(
                             icon = if (infoEnabled) Icons.Filled.Info else Icons.Outlined.InfoOutlined,
@@ -1885,6 +1874,17 @@ private fun PlayerControlsOverlay(
                             active = infoEnabled
                         )
                     }
+
+                    // Last in the row: exit directly to the current title's Details, never the sources
+                    // panel or the next queue item.
+                    ControlButton(
+                        icon = Icons.Default.Close,
+                        contentDescription = "Exit player",
+                        onClick = onExitPlayer,
+                        onFocused = onResetHideTimer,
+                        buttonSize = 44.dp,
+                        iconSize = 20.dp
+                    )
                 }
 
                 Text(
