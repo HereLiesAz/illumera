@@ -376,6 +376,13 @@ fun BasePlayerScaffold(
     // list that the hand-off opened is dismissed it is reset, so the manual buttons work again.
     var autoplayFired by remember(playbackController) { mutableStateOf(false) }
     var handOffSeen by remember(playbackController) { mutableStateOf(false) }
+    // The end of one episode hands off once. The latch above is released when the hand-off ends,
+    // but the finished episode's end state can outlive that: without this the ENDED / stall
+    // effects fired again and skipped the episode that had just started.
+    var endConsumed by remember(playbackController) { mutableStateOf(false) }
+    LaunchedEffect(uiState.isEnded, uiState.positionMs, uiState.durationMs) {
+        if (endConsumedShouldReset(uiState.isEnded, uiState.positionMs, uiState.durationMs)) endConsumed = false
+    }
     LaunchedEffect(isEpisodeSwitchLoading, episodeSwitchSources != null) {
         if (isEpisodeSwitchLoading || episodeSwitchSources != null) {
             handOffSeen = true
@@ -395,6 +402,7 @@ fun BasePlayerScaffold(
         if (autoplayFired) return false
         val handler = onAutoplayNextEpisode ?: return false
         autoplayFired = true
+        endConsumed = true
         countdownActive = false
         handOffAttempts++
         handler(currentSourceUrl)
@@ -490,9 +498,9 @@ fun BasePlayerScaffold(
     // The episode ended: autoplay goes on even if the countdown never started (IntroDB-only
     // mode without an outro, unknown duration), as long as the viewer didn't cancel it.
     LaunchedEffect(
-        uiState.isEnded, autoplayFired, nextEpisodeInfo != null, autoplayEnabled, autoplayCancelled, hasError
+        uiState.isEnded, autoplayFired, endConsumed, nextEpisodeInfo != null, autoplayEnabled, autoplayCancelled, hasError
     ) {
-        if (uiState.isEnded &&
+        if (uiState.isEnded && !endConsumed &&
             autoplayMayFire(autoplayEnabled, nextEpisodeInfo != null, autoplayCancelled, autoplayFired, hasError)
         ) {
             fireNext()
@@ -507,10 +515,10 @@ fun BasePlayerScaffold(
         bufferingSinceMs = if (uiState.isBuffering) android.os.SystemClock.elapsedRealtime() else 0L
     }
     LaunchedEffect(
-        playbackController, uiState.isEnded, uiState.isBuffering, autoplayFired, nextEpisodeInfo != null,
+        playbackController, uiState.isEnded, uiState.isBuffering, autoplayFired, endConsumed, nextEpisodeInfo != null,
         autoplayEnabled, autoplayCancelled, hasError, uiState.durationMs
     ) {
-        if (uiState.isEnded || uiState.durationMs <= 0L ||
+        if (uiState.isEnded || endConsumed || uiState.durationMs <= 0L ||
             !autoplayMayFire(autoplayEnabled, nextEpisodeInfo != null, autoplayCancelled, autoplayFired, hasError)
         ) return@LaunchedEffect
         val progress = PositionProgressTracker()
