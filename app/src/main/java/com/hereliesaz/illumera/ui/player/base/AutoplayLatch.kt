@@ -76,3 +76,10 @@ internal class PositionProgressTracker {
         return nowMs - stillSinceMs
     }
 }
+
+/**
+ * Whether the "end already handed off" mark may clear: the player has left the end of the media
+ * (a new load resets duration to 0 and the playhead to 0), so the next end is a new one.
+ */
+internal fun endConsumedShouldReset(isEnded: Boolean, positionMs: Long, durationMs: Long): Boolean =
+    !isEnded && !isWithinEndWindow(positionMs, durationMs)
