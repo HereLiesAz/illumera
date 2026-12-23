@@ -431,6 +431,7 @@ class ExoPlayerBackend(
 
     private val playerListener = object : Player.Listener {
         override fun onPlaybackStateChanged(playbackState: Int) {
+            if (startupPreparedToken != loadToken) return
             _uiState.update {
                 it.copy(
                     isBuffering = playbackState == Player.STATE_BUFFERING,
@@ -467,12 +468,14 @@ class ExoPlayerBackend(
         }
 
         override fun onIsPlayingChanged(isPlaying: Boolean) {
+            if (startupPreparedToken != loadToken) return
             _uiState.update { it.copy(isPlaying = isPlaying) }
             updateProgressLoopState()
             updateProgressState()
         }
 
         override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
+            if (startupPreparedToken != loadToken) return
             _uiState.update { it.copy(playWhenReady = playWhenReady) }
             updateProgressLoopState()
             updateProgressState()
@@ -485,7 +488,8 @@ class ExoPlayerBackend(
         }
 
         override fun onRenderedFirstFrame() {
-            if (startupPreparedToken == loadToken && !_uiState.value.hasRenderedFirstFrame) {
+            if (startupPreparedToken != loadToken) return
+            if (!_uiState.value.hasRenderedFirstFrame) {
                 currentSourceId?.let { onStartupFrame?.invoke(it, exoPlayer?.duration ?: 0L) }
             }
             _uiState.update { it.copy(hasRenderedFirstFrame = true) }
@@ -508,6 +512,7 @@ class ExoPlayerBackend(
         }
 
         override fun onPlayerError(error: PlaybackException) {
+            if (startupPreparedToken != loadToken) return
             // A source failing in the last stretch has played to its end: servers often answer
             // the read past the last byte with 416 or drop the connection. Treat it as the end of
             // the episode, or the retries below restart it or switch to the next source.
@@ -1842,6 +1847,7 @@ class ExoPlayerBackend(
 
 
     private fun updateProgressState() {
+        if (startupPreparedToken != loadToken) return
         val player = exoPlayer ?: return
         val duration = player.duration.takeIf { it > 0L } ?: 0L
         val position = player.currentPosition.coerceAtLeast(0L)
