@@ -83,3 +83,13 @@ internal class PositionProgressTracker {
  */
 internal fun endConsumedShouldReset(isEnded: Boolean, positionMs: Long, durationMs: Long): Boolean =
     !isEnded && !isWithinEndWindow(positionMs, durationMs)
+
+
+/** A near-end countdown may only use progress from media that is actually ready and rendered. */
+internal fun mayStartAutoplayCountdown(isReady: Boolean, hasRenderedFirstFrame: Boolean): Boolean =
+    isReady && hasRenderedFirstFrame
+
+
+/** True only while callbacks belong to the currently requested media load. */
+internal fun isCurrentPlaybackLoad(startupPreparedToken: Long?, loadToken: Long): Boolean =
+    startupPreparedToken == loadToken

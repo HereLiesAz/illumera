@@ -7,6 +7,23 @@ import org.junit.Test
 class AutoplayLatchTest {
 
     @Test
+    fun `callbacks from an older load are rejected`() {
+        assertFalse(isCurrentPlaybackLoad(startupPreparedToken = 4L, loadToken = 5L))
+        assertFalse(isCurrentPlaybackLoad(startupPreparedToken = null, loadToken = 0L))
+        assertTrue(isCurrentPlaybackLoad(startupPreparedToken = 5L, loadToken = 5L))
+    }
+
+
+    @Test
+    fun `near-end autoplay waits for the new media first frame`() {
+        assertFalse(mayStartAutoplayCountdown(isReady = false, hasRenderedFirstFrame = false))
+        assertFalse(mayStartAutoplayCountdown(isReady = true, hasRenderedFirstFrame = false))
+        assertFalse(mayStartAutoplayCountdown(isReady = false, hasRenderedFirstFrame = true))
+        assertTrue(mayStartAutoplayCountdown(isReady = true, hasRenderedFirstFrame = true))
+    }
+
+
+    @Test
     fun `a fired hand-off nothing took up releases the latch`() {
         assertTrue(autoplayLatchShouldReset(fired = true, handOffInProgress = false, attempts = 1))
     }
