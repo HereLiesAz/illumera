@@ -681,6 +681,14 @@ class ExoPlayerBackend(
         _sourceListDisabled.value = false
         webPagesTried.clear()
 
+        // Stop the previous item before the asynchronous source build begins. Otherwise it can
+        // continue advancing (or publish STATE_ENDED) during the gap and its progress can be
+        // mistaken for the newly requested episode.
+        exoPlayer?.let { previousPlayer ->
+            previousPlayer.playWhenReady = false
+            previousPlayer.stop()
+        }
+
         // Emit loading state immediately so Compose can render the spinner
         _uiState.update { it.resetForNewLoad() }
 
