@@ -7,6 +7,15 @@ import org.junit.Test
 class AutoplayLatchTest {
 
     @Test
+    fun `near-end autoplay waits for the new media first frame`() {
+        assertFalse(mayStartAutoplayCountdown(isReady = false, hasRenderedFirstFrame = false))
+        assertFalse(mayStartAutoplayCountdown(isReady = true, hasRenderedFirstFrame = false))
+        assertFalse(mayStartAutoplayCountdown(isReady = false, hasRenderedFirstFrame = true))
+        assertTrue(mayStartAutoplayCountdown(isReady = true, hasRenderedFirstFrame = true))
+    }
+
+
+    @Test
     fun `a fired hand-off nothing took up releases the latch`() {
         assertTrue(autoplayLatchShouldReset(fired = true, handOffInProgress = false, attempts = 1))
     }
