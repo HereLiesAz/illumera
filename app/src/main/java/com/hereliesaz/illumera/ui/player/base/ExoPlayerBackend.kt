@@ -256,7 +256,7 @@ class ExoPlayerBackend(
     private var startupPreparedToken: Long? = null
 
     private fun reportStartupFailure() {
-        if (startupPreparedToken != loadToken) return
+        if (!isCurrentPlaybackLoad(startupPreparedToken, loadToken)) return
         currentSourceId?.let { onStartupFailure?.invoke(it) }
     }
     private var sourceSelectionGeneration = 0L
@@ -431,7 +431,7 @@ class ExoPlayerBackend(
 
     private val playerListener = object : Player.Listener {
         override fun onPlaybackStateChanged(playbackState: Int) {
-            if (startupPreparedToken != loadToken) return
+            if (!isCurrentPlaybackLoad(startupPreparedToken, loadToken)) return
             _uiState.update {
                 it.copy(
                     isBuffering = playbackState == Player.STATE_BUFFERING,
@@ -468,14 +468,14 @@ class ExoPlayerBackend(
         }
 
         override fun onIsPlayingChanged(isPlaying: Boolean) {
-            if (startupPreparedToken != loadToken) return
+            if (!isCurrentPlaybackLoad(startupPreparedToken, loadToken)) return
             _uiState.update { it.copy(isPlaying = isPlaying) }
             updateProgressLoopState()
             updateProgressState()
         }
 
         override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
-            if (startupPreparedToken != loadToken) return
+            if (!isCurrentPlaybackLoad(startupPreparedToken, loadToken)) return
             _uiState.update { it.copy(playWhenReady = playWhenReady) }
             updateProgressLoopState()
             updateProgressState()
@@ -488,7 +488,7 @@ class ExoPlayerBackend(
         }
 
         override fun onRenderedFirstFrame() {
-            if (startupPreparedToken != loadToken) return
+            if (!isCurrentPlaybackLoad(startupPreparedToken, loadToken)) return
             if (!_uiState.value.hasRenderedFirstFrame) {
                 currentSourceId?.let { onStartupFrame?.invoke(it, exoPlayer?.duration ?: 0L) }
             }
@@ -512,7 +512,7 @@ class ExoPlayerBackend(
         }
 
         override fun onPlayerError(error: PlaybackException) {
-            if (startupPreparedToken != loadToken) return
+            if (!isCurrentPlaybackLoad(startupPreparedToken, loadToken)) return
             // A source failing in the last stretch has played to its end: servers often answer
             // the read past the last byte with 416 or drop the connection. Treat it as the end of
             // the episode, or the retries below restart it or switch to the next source.
@@ -1847,7 +1847,7 @@ class ExoPlayerBackend(
 
 
     private fun updateProgressState() {
-        if (startupPreparedToken != loadToken) return
+        if (!isCurrentPlaybackLoad(startupPreparedToken, loadToken)) return
         val player = exoPlayer ?: return
         val duration = player.duration.takeIf { it > 0L } ?: 0L
         val position = player.currentPosition.coerceAtLeast(0L)
