@@ -453,7 +453,10 @@ fun BasePlayerScaffold(
         start > 0 && end > start && uiState.positionMs in start..end
     }
 
-    val shouldShowNextEpisode = autoplayEnabled &&
+    // A freshly requested episode is not eligible for the near-end countdown until its own
+    // first frame is rendered. This excludes stale/placeholder progress during source hand-off.
+    val shouldShowNextEpisode = mayStartAutoplayCountdown(uiState.isReady, uiState.hasRenderedFirstFrame) &&
+        autoplayEnabled &&
         isNearCompletion &&
         nextEpisodeInfo != null &&
         onAutoplayNextEpisode != null &&
