@@ -502,11 +502,34 @@ fun BasePlayerScaffold(
     LaunchedEffect(
         uiState.isEnded, autoplayFired, endConsumed, nextEpisodeInfo != null, autoplayEnabled, autoplayCancelled, hasError
     ) {
-        if (autoplayMayFireOnEnded(
-                uiState.isEnded, autoplayEnabled, nextEpisodeInfo != null, autoplayCancelled, autoplayFired, hasError
-            ) && !endConsumed
+        if (uiState.isEnded && !endConsumed &&
+            autoplayMayFire(autoplayEnabled, nextEpisodeInfo != null, autoplayCancelled, autoplayFired, hasError)
         ) {
             fireNext()
+        }
+    }
+
+    // Recovery for players that reach the actual end but never emit ENDED. This is deliberately
+    // narrower than a buffering timeout: a stall elsewhere in the final minute is not completion.
+    LaunchedEffect(
+        playbackController, uiState.isEnded, autoplayFired, endConsumed, nextEpisodeInfo != null,
+        autoplayEnabled, autoplayCancelled, hasError, uiState.durationMs
+    ) {
+        if (uiState.isEnded || endConsumed || uiState.durationMs <= 0L ||
+            !autoplayMayFire(autoplayEnabled, nextEpisodeInfo != null, autoplayCancelled, autoplayFired, hasError)
+        ) return@LaunchedEffect
+        val progress = PositionProgressTracker()
+        while (true) {
+            delay(1_000L)
+            val now = android.os.SystemClock.elapsedRealtime()
+            val noProgress = progress.poll(uiState.positionMs, now)
+            if (isEndWindowStalled(
+                    uiState.positionMs, uiState.durationMs, uiState.isPlaying, uiState.playWhenReady, noProgress
+                )
+            ) {
+                fireNext()
+                return@LaunchedEffect
+            }
         }
     }
 
