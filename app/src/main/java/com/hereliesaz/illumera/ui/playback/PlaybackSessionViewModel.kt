@@ -693,6 +693,7 @@ class PlaybackSessionViewModel @Inject constructor(
         queueAutoPlayId: String? = null
     ) {
         val startGeneration = ++playbackStartGeneration
+        isTrailerLoading = false
         forgetDebridAttempts()
         // The pending flag survives Details pages the queue opened; a manual play of some other
         // title or episode from one of them is not the queue's, so it must not inherit it.
@@ -758,6 +759,7 @@ class PlaybackSessionViewModel @Inject constructor(
      */
     fun startResolved(id: String, url: String, title: String, playerPreference: String?) {
         playbackStartGeneration++
+        isTrailerLoading = false
         stopTorrent()
         forgetDebridAttempts()
         queueStartPending = false
@@ -1500,6 +1502,8 @@ class PlaybackSessionViewModel @Inject constructor(
      * title merely because the previous one reached the watched threshold.
      */
     fun end(sessionResult: PlayerSessionResult, profile: ProfileEntity?, advanceQueue: Boolean = false) {
+        playbackStartGeneration++
+        isTrailerLoading = false
         cancelBackgroundWork()
         torrentProgress = null
         playbackStatus = null
