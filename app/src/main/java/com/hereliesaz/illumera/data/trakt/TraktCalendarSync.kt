@@ -40,18 +40,28 @@ class TraktCalendarSync @Inject constructor(
         if (!force && lastRunProfile == profile && nowMs - lastRunMs < MIN_INTERVAL_MS) return 0
         return withContext(Dispatchers.IO) {
             try {
-                val rows = dao.getAllSeriesNextUp(profile)
-                if (rows.isEmpty()) return@withContext 0
+                // Shared watch-history/next-up tables belong to the active profile runtime.
+                // Check for work under the lock, then release it for the network request.
+                val hasRows = profileConfigurationManager.withActiveProfileRuntime(profile) {
+                    dao.getAllSeriesNextUp(profile).isNotEmpty()
+                }
+                if (!hasRows) return@withContext 0
                 val today = LocalDate.now()
                 val start = today.minusDays(LOOKBACK_DAYS).toString()
                 val calendar = fetch(start) ?: return@withContext 0
-                val watched = dao.getAllWatchHistoryOnce().filter { it.watched }
-                    .mapTo(HashSet()) { normalizePlaybackId(it.id) }
-                val updates = calendarNextUpUpdates(rows, calendar, watched, nowMs, today, ZoneId.systemDefault())
-                updates.forEach { dao.upsertSeriesNextUp(it) }
+                // Re-read both rows and history under the initiating profile's runtime lock.
+                // A profile switch during fetch cancels this refresh before it can mix profiles.
+                val changed = profileConfigurationManager.withActiveProfileRuntime(profile) {
+                    val rows = dao.getAllSeriesNextUp(profile)
+                    val watched = dao.getAllWatchHistoryOnce().filter { it.watched }
+                        .mapTo(HashSet()) { normalizePlaybackId(it.id) }
+                    val updates = calendarNextUpUpdates(rows, calendar, watched, nowMs, today, ZoneId.systemDefault())
+                    updates.forEach { dao.upsertSeriesNextUp(it) }
+                    updates.size
+                }
                 lastRunProfile = profile
                 lastRunMs = nowMs
-                updates.size
+                changed
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (e: Exception) {
