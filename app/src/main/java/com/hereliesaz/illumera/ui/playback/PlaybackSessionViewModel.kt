@@ -300,6 +300,8 @@ class PlaybackSessionViewModel @Inject constructor(
     )
 
     private var startupAttempt: StartupAttempt? = null
+    // Invalidates delayed entry-point work when a newer playback request takes ownership.
+    private var playbackStartGeneration = 0L
 
     private fun beginStartupAttempt(stream: Stream, force: Boolean = false) {
         val id = playerSourceId(stream) ?: return
@@ -690,6 +692,7 @@ class PlaybackSessionViewModel @Inject constructor(
         persistProfileState: suspend () -> Unit,
         queueAutoPlayId: String? = null
     ) {
+        val startGeneration = ++playbackStartGeneration
         forgetDebridAttempts()
         // The pending flag survives Details pages the queue opened; a manual play of some other
         // title or episode from one of them is not the queue's, so it must not inherit it.
@@ -731,6 +734,7 @@ class PlaybackSessionViewModel @Inject constructor(
         if (url.startsWith("magnet:")) {
             viewModelScope.launch {
                 persistProfileState()
+                if (startGeneration != playbackStartGeneration) return@launch
                 select("")
                 refineSubtitlesInBackground(playbackType, playbackId, stream, addonSubtitles.ifEmpty { null })
                 navChannel.trySend(PlaybackNav.OpenPlayer)
@@ -740,6 +744,7 @@ class PlaybackSessionViewModel @Inject constructor(
             stopTorrent()
             viewModelScope.launch {
                 persistProfileState()
+                if (startGeneration != playbackStartGeneration) return@launch
                 select(url)
                 refineSubtitlesInBackground(playbackType, playbackId, stream, addonSubtitles.ifEmpty { null })
                 openFor(playerPreference, url)
@@ -752,6 +757,7 @@ class PlaybackSessionViewModel @Inject constructor(
      * metadata behind it, through the same player preference as every other playback.
      */
     fun startResolved(id: String, url: String, title: String, playerPreference: String?) {
+        playbackStartGeneration++
         stopTorrent()
         forgetDebridAttempts()
         queueStartPending = false
@@ -778,10 +784,12 @@ class PlaybackSessionViewModel @Inject constructor(
 
     /** Resolves the YouTube trailer [youtubeKey] of the Details page [origin] and plays it. */
     fun startTrailer(origin: PlaybackOrigin, youtubeKey: String, trailerName: String, movieType: String) {
+        val startGeneration = ++playbackStartGeneration
         startupAttempt = null
         isTrailerLoading = true
         viewModelScope.launch {
             val source = youTubeExtractor.get().extractPlaybackSource(youtubeKey)
+            if (startGeneration != playbackStartGeneration) return@launch
             isTrailerLoading = false
             if (source != null) {
                 adoptOrigin(origin)
