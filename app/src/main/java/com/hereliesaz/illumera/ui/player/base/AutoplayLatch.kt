@@ -18,7 +18,7 @@ internal fun autoplayLatchShouldReset(
 
 /**
  * Whether the end of an episode may fire the next-episode hand-off. A viewer who backed out of or
- * dismissed the hand-off ([cancelled]) must not have it fired again by the ENDED / stall effects
+ * dismissed the hand-off ([cancelled]) must not have it fired again by the ENDED effect
  * until the episode changes.
  */
 internal fun autoplayMayFire(
