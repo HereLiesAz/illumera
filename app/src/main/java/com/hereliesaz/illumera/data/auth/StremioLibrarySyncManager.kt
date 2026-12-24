@@ -339,12 +339,14 @@ class StremioLibrarySyncManager @Inject constructor(
             val field = if (STREMIO_WATCHED_BITFIELD_UNVERIFIED_ENABLED && watched.isNotEmpty()) {
                 StremioWatchedBitField.encode(episodeOrdering(id, watched.toList()), watched)
             } else null
-            // Any watched episode (not only the latest) counts the series as watched.
-            val anyWatched = history.watched || watched.isNotEmpty()
+            // The watched flags describe base.videoId (the latest episode in this history
+            // row), not aggregate series history. Other completed episodes travel only in the
+            // episode bitfield; setting these flags from anyWatched marks a partial current
+            // episode complete on the receiving device.
             library[id] = base.copy(
                 state = base.state.copy(
-                    timesWatched = if (anyWatched) 1 else 0,
-                    flaggedWatched = if (anyWatched) 1 else 0,
+                    timesWatched = if (history.watched) 1 else 0,
+                    flaggedWatched = if (history.watched) 1 else 0,
                     watched = field
                 )
             )
