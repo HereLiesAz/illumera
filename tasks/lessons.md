@@ -1,6 +1,6 @@
 # Lessons
 
-- Never treat buffering or a stalled playhead as episode completion. The completion-triggered hand-off requires the player's explicit `STATE_ENDED`; stall handling may recover or report the current source, but must not replace the active episode.
+- Do not equate generic buffering with episode completion. Keep the missing-`STATE_ENDED` watchdog, but allow it to hand off only at the terminal playhead boundary after sustained no-progress while playback is requested; ordinary buffering, pause, and seeks must not trigger it.
 - The central Play release runs `:app:testDebugUnitTest`; a green PR check is not a green release. After a merge, read the `central-run-failure` issue and the failed job's log in HereLiesAz/workflows before assuming the build is fine.
 - Screens and scaffolds that Compose unit tests render directly (`DetailsScreen`, `BasePlayerScaffold`) must not call `hiltViewModel()` for new data: the tests have no Hilt and fail with `IllegalStateException`. Pass new state and callbacks as defaulted parameters from `MainActivity` instead.
 - The Android SDK can be installed here (ANDROID_HOME=/home/user/android-sdk), so compile and run `./gradlew :app:testDebugUnitTest` before pushing; do not leave the first compile to CI.
