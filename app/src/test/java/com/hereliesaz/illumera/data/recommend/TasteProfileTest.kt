@@ -143,4 +143,14 @@ class TasteProfileTest {
         assertEquals(a, b)
         assertTrue(a != c)
     }
+
+    @Test
+    fun tmdbAliasesUseTheCandidateMediaType() {
+        val p = profile(
+            TitleSignal(ids = listOf("tmdb:5", "tt-movie"), type = "movie", rating = 2),
+            TitleSignal(ids = listOf("tmdb:5", "tt-series"), type = "series", rating = 8)
+        )
+        assertTrue(p.isExcludedForType("movie", "tmdb:5"))
+        assertFalse(p.isExcludedForType("series", "tmdb:5"))
+    }
 }
