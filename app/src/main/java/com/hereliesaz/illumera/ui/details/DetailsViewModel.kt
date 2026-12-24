@@ -1269,9 +1269,15 @@ class DetailsViewModel @Inject constructor(
     }
 
     fun selectStreamForPlayback(stream: Stream) {
-        val mediaType = _state.value.activeStreamMediaType ?: return
-        val requestId = _state.value.activeStreamRequestId ?: return
-        val fallbackSubtitles = _state.value.addonSubtitles
+        val current = _state.value
+        val mediaType = current.activeStreamMediaType ?: return
+        val requestId = current.activeStreamRequestId ?: return
+        val fallbackSubtitles = current.addonSubtitles
+        // A resolved link-only source is not equal to its original entry (its URL and headers
+        // have changed). Keep the actual selected stream in the payload so playback uses its
+        // URL/proxy headers instead of falling back to another source or a headerless default.
+        val playbackStreams = if (current.availableStreams.any { it == stream }) current.availableStreams
+            else current.availableStreams + stream
 
         sourceSelectionJob?.cancel()
         sourceSelectionJob = viewModelScope.launch {
@@ -1281,6 +1287,7 @@ class DetailsViewModel @Inject constructor(
             _state.update { it.copy(
                 isLoadingStreams = false,
                 autoPlayStream = stream,
+                availableStreams = playbackStreams,
                 addonSubtitles = resolvedSubtitles,
                 sidebarState = SidebarState.Closed
             ) }
