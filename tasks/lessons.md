@@ -1,5 +1,6 @@
 # Lessons
 
+- Do not equate generic buffering with episode completion. Keep the missing-`STATE_ENDED` watchdog, but allow it to hand off only at the terminal playhead boundary after sustained no-progress while playback is requested; ordinary buffering away from the terminal boundary and explicit pause must not trigger it; any playhead movement must reset the no-progress timer.
 - The central Play release runs `:app:testDebugUnitTest`; a green PR check is not a green release. After a merge, read the `central-run-failure` issue and the failed job's log in HereLiesAz/workflows before assuming the build is fine.
 - Screens and scaffolds that Compose unit tests render directly (`DetailsScreen`, `BasePlayerScaffold`) must not call `hiltViewModel()` for new data: the tests have no Hilt and fail with `IllegalStateException`. Pass new state and callbacks as defaulted parameters from `MainActivity` instead.
 - The Android SDK can be installed here (ANDROID_HOME=/home/user/android-sdk), so compile and run `./gradlew :app:testDebugUnitTest` before pushing; do not leave the first compile to CI.
