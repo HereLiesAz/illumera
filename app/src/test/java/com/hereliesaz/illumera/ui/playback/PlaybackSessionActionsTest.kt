@@ -733,6 +733,38 @@ class PlaybackSessionActionsTest {
     }
 
     @Test
+    fun `a delayed Details start cannot replace a newer playback request`() = runTest(dispatcher) {
+        val vm = session()
+        val firstPersist = CompletableDeferred<Unit>()
+        val first = Stream(url = "https://cdn/first.mkv")
+        val second = Stream(url = "https://cdn/second.mkv")
+
+        vm.startFromDetails(
+            origin = PlaybackOrigin("first", "tt-first", "First", "first.jpg", ""),
+            url = first.url!!, playbackId = "tt-first", playbackType = "movie",
+            playbackTitle = "First", stream = first, addonSubtitles = emptyList(),
+            availableStreams = emptyList(), episodes = emptyList(), playerPreference = null,
+            persistProfileState = { firstPersist.await() }
+        )
+        runCurrent()
+
+        vm.startFromDetails(
+            origin = PlaybackOrigin("second", "tt-second", "Second", "second.jpg", ""),
+            url = second.url!!, playbackId = "tt-second", playbackType = "movie",
+            playbackTitle = "Second", stream = second, addonSubtitles = emptyList(),
+            availableStreams = emptyList(), episodes = emptyList(), playerPreference = null,
+            persistProfileState = {}
+        )
+        runCurrent()
+        firstPersist.complete(Unit)
+        runCurrent()
+
+        assertEquals("tt-second", vm.selectedPlaybackId)
+        assertEquals("https://cdn/second.mkv", vm.selectedVideoUrl)
+        assertEquals("Second", vm.selectedPlaybackTitle)
+    }
+
+    @Test
     fun `only the selected source's terminal startup result trains once`() = runTest(dispatcher) {
         val sorter: StreamSortingService = mockk(relaxed = true)
         val vm = session(sorter)
