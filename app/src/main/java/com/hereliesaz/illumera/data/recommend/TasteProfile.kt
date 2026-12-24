@@ -58,6 +58,17 @@ class TasteProfile(
         return verdictOf(ids) == Taste.DISLIKE
     }
 
+    /** Like [isExcluded], but TMDB aliases are resolved in the candidate's media-type namespace. */
+    fun isExcludedForType(type: String, vararg ids: String?): Boolean {
+        val s = signals.findTyped(type, *ids)
+        if (s != null) {
+            if ("recommendations" in s.hidden || "dropped" in s.hidden) return true
+            if (s.stremioRemoved) return true
+            if ((s.rating ?: 11) <= LOW_RATING) return true
+        }
+        return verdictOf(ids) == Taste.DISLIKE
+    }
+
     /**
      * Never seed "More like" rows from this title. Narrower than [isExcluded]: a title dropped
      * from the Stremio library but watched is still a (low-affinity) seed.
