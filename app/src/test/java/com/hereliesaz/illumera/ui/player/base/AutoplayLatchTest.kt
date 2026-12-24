@@ -13,7 +13,6 @@ class AutoplayLatchTest {
         assertTrue(isCurrentPlaybackLoad(startupPreparedToken = 5L, loadToken = 5L))
     }
 
-
     @Test
     fun `near-end autoplay waits for the new media first frame`() {
         assertFalse(mayStartAutoplayCountdown(isReady = false, hasRenderedFirstFrame = false))
@@ -21,7 +20,6 @@ class AutoplayLatchTest {
         assertFalse(mayStartAutoplayCountdown(isReady = false, hasRenderedFirstFrame = true))
         assertTrue(mayStartAutoplayCountdown(isReady = true, hasRenderedFirstFrame = true))
     }
-
 
     @Test
     fun `a fired hand-off nothing took up releases the latch`() {
@@ -45,17 +43,38 @@ class AutoplayLatchTest {
     }
 
     @Test
-    fun `buffering and a stalled playhead cannot hand off without ENDED`() {
-        assertFalse(autoplayMayFireOnEnded(false, true, true, false, false, false))
-        assertFalse(autoplayMayFireOnEnded(false, true, true, false, false, true))
-        assertTrue(autoplayMayFireOnEnded(true, true, true, false, false, false))
+    fun `terminal playhead stalled while playback requested can recover missing ENDED`() {
+        assertTrue(isEndWindowStalled(99_000L, 100_000L, false, true, END_WINDOW_NO_PROGRESS_MS))
+        assertFalse(isEndWindowStalled(98_001L, 100_000L, false, true, END_WINDOW_NO_PROGRESS_MS))
+        assertFalse(isEndWindowStalled(99_000L, 100_000L, true, true, END_WINDOW_NO_PROGRESS_MS))
+        assertFalse(isEndWindowStalled(99_000L, 100_000L, false, false, END_WINDOW_NO_PROGRESS_MS))
+        assertFalse(isEndWindowStalled(99_000L, 100_000L, false, true, END_WINDOW_NO_PROGRESS_MS - 1))
+    }
+
+    @Test
+    fun `buffering with thirty seconds remaining is not completion`() {
+        // The old 15-second buffering branch fired here, although 30 seconds remained.
+        assertFalse(isEndWindowStalled(70_000L, 100_000L, false, true, 60_000L))
+    }
+
+    @Test
+    fun `unknown duration or position cannot be treated as terminal`() {
+        assertFalse(isEndWindowStalled(5_000L, 0L, false, true, 60_000L))
+        assertFalse(isEndWindowStalled(0L, 100_000L, false, true, 60_000L))
+    }
+
+    @Test
+    fun `progress tracker restarts its still timer when position changes`() {
+        val tracker = PositionProgressTracker()
+        assertTrue(tracker.poll(1_000L, 10_000L) == 0L)
+        assertTrue(tracker.poll(1_000L, 11_000L) == 1_000L)
+        assertTrue(tracker.poll(1_000L, 13_000L) == 3_000L)
+        assertTrue(tracker.poll(1_500L, 14_000L) == 0L)
     }
 
     @Test
     fun `a dismissed hand-off is not fired again by the ended or stall effects`() {
-        // Back/dismissal sets cancelled=true and the latch resets (fired=false): must not re-fire.
         assertFalse(autoplayMayFire(true, true, cancelled = true, fired = false, hasError = false))
-        // New episode: cancelled reset.
         assertTrue(autoplayMayFire(true, true, cancelled = false, fired = false, hasError = false))
         assertFalse(autoplayMayFire(true, true, false, fired = true, hasError = false))
         assertFalse(autoplayMayFire(false, true, false, false, false))
