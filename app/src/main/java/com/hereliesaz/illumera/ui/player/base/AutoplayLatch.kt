@@ -7,6 +7,16 @@ internal const val AUTOPLAY_HAND_OFF_TIMEOUT_MS = 8_000L
 internal const val AUTOPLAY_MAX_HAND_OFF_ATTEMPTS = 3
 
 /**
+ * Whether the autoplay latch set by a hand-off should be released: the hand-off was fired but
+ * nothing took it up (no loading, no source list), so the next episode would never start.
+ */
+internal fun autoplayLatchShouldReset(
+    fired: Boolean,
+    handOffInProgress: Boolean,
+    attempts: Int
+): Boolean = fired && !handOffInProgress && attempts < AUTOPLAY_MAX_HAND_OFF_ATTEMPTS
+
+/**
  * Whether the end of an episode may fire the next-episode hand-off. A viewer who backed out of or
  * dismissed the hand-off ([cancelled]) must not have it fired again by the ENDED / stall effects
  * until the episode changes.
