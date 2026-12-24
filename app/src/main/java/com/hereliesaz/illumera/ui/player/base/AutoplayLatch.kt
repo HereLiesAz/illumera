@@ -6,10 +6,12 @@ internal const val AUTOPLAY_HAND_OFF_TIMEOUT_MS = 8_000L
 /** Hand-offs retried for one episode before the latch stays set (the viewer has the Next button). */
 internal const val AUTOPLAY_MAX_HAND_OFF_ATTEMPTS = 3
 
-/**
- * Whether the autoplay latch set by a hand-off should be released: the hand-off was fired but
- * nothing took it up (no loading, no source list), so the next episode would never start.
- */
+/** The playhead must be this close to the reported duration before a terminal stall can recover. */
+internal const val END_WINDOW_STALL_POSITION_MS = 2_000L
+
+/** The playhead must hold still this long, while playback is requested, before recovery. */
+internal const val END_WINDOW_NO_PROGRESS_MS = 3_000L
+
 internal fun autoplayLatchShouldReset(
     fired: Boolean,
     handOffInProgress: Boolean,
@@ -17,10 +19,22 @@ internal fun autoplayLatchShouldReset(
 ): Boolean = fired && !handOffInProgress && attempts < AUTOPLAY_MAX_HAND_OFF_ATTEMPTS
 
 /**
- * Whether the end of an episode may fire the next-episode hand-off. A viewer who backed out of or
- * dismissed the hand-off ([cancelled]) must not have it fired again by the ENDED effect
- * until the episode changes.
+ * A missing ENDED callback may be recovered only when the playhead is at the actual terminal
+ * boundary, playback is still requested, the player is not advancing, and that has persisted.
+ * Buffering earlier in the final minute is not evidence of completion.
  */
+internal fun isEndWindowStalled(
+    positionMs: Long,
+    durationMs: Long,
+    isPlaying: Boolean,
+    playWhenReady: Boolean,
+    noProgressForMs: Long
+): Boolean {
+    if (durationMs <= 0L || positionMs <= 0L) return false
+    return positionMs >= durationMs - END_WINDOW_STALL_POSITION_MS &&
+        playWhenReady && !isPlaying && noProgressForMs >= END_WINDOW_NO_PROGRESS_MS
+}
+
 internal fun autoplayMayFire(
     autoplayEnabled: Boolean,
     hasNextEpisode: Boolean,
@@ -29,29 +43,25 @@ internal fun autoplayMayFire(
     hasError: Boolean
 ): Boolean = autoplayEnabled && hasNextEpisode && !cancelled && !fired && !hasError
 
-/** A stall or buffering state is not completion; automatic hand-off requires ENDED. */
-internal fun autoplayMayFireOnEnded(
-    isEnded: Boolean,
-    autoplayEnabled: Boolean,
-    hasNextEpisode: Boolean,
-    cancelled: Boolean,
-    fired: Boolean,
-    hasError: Boolean
-): Boolean = isEnded && autoplayMayFire(autoplayEnabled, hasNextEpisode, cancelled, fired, hasError)
+internal class PositionProgressTracker {
+    private var lastPosition = -1L
+    private var stillSinceMs = 0L
 
-/**
- * Whether the "end already handed off" mark may clear: the player has left the end of the media
- * (a new load resets duration to 0 and the playhead to 0), so the next end is a new one.
- */
+    fun poll(positionMs: Long, nowMs: Long): Long {
+        if (positionMs != lastPosition) {
+            lastPosition = positionMs
+            stillSinceMs = nowMs
+        }
+        return nowMs - stillSinceMs
+    }
+}
+
+/** A hand-off mark clears only after the player has left the end of the current media. */
 internal fun endConsumedShouldReset(isEnded: Boolean, positionMs: Long, durationMs: Long): Boolean =
     !isEnded && !isWithinEndWindow(positionMs, durationMs)
 
-
-/** A near-end countdown may only use progress from media that is actually ready and rendered. */
 internal fun mayStartAutoplayCountdown(isReady: Boolean, hasRenderedFirstFrame: Boolean): Boolean =
     isReady && hasRenderedFirstFrame
 
-
-/** True only while callbacks belong to the currently requested media load. */
 internal fun isCurrentPlaybackLoad(startupPreparedToken: Long?, loadToken: Long): Boolean =
     startupPreparedToken == loadToken
