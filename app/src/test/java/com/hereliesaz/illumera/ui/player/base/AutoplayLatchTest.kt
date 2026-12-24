@@ -44,44 +44,11 @@ class AutoplayLatchTest {
         assertFalse(autoplayLatchShouldReset(true, false, AUTOPLAY_MAX_HAND_OFF_ATTEMPTS))
     }
 
-    private fun stalled(
-        pos: Long = 99_000L, dur: Long = 100_000L, playing: Boolean = false, wantsPlay: Boolean = true,
-        buffering: Boolean = false, bufferingFor: Long = 0L, still: Long = END_WINDOW_NO_PROGRESS_MS
-    ) = isEndWindowStalled(pos, dur, playing, wantsPlay, buffering, bufferingFor, still)
-
     @Test
-    fun `a wanting-to-play playhead frozen at the end without ENDED is stalled`() {
-        assertTrue(stalled())
-        assertFalse(stalled(pos = 90_000L))
-    }
-
-    @Test
-    fun `healthy playback pause and seek in the last seconds are not stalls`() {
-        assertFalse(stalled(playing = true, still = 0L))
-        assertFalse(stalled(playing = true))
-        assertFalse(stalled(wantsPlay = false))
-        assertFalse(stalled(still = END_WINDOW_NO_PROGRESS_MS - 1))
-    }
-
-    @Test
-    fun `buffering long inside the end window is stalled, elsewhere it is not`() {
-        assertTrue(stalled(pos = 70_000L, buffering = true, bufferingFor = END_WINDOW_BUFFERING_STALL_MS, still = 0L))
-        assertFalse(stalled(pos = 70_000L, buffering = true, bufferingFor = END_WINDOW_BUFFERING_STALL_MS - 1, still = 0L))
-        assertFalse(stalled(pos = 10_000L, dur = 600_000L, buffering = true, bufferingFor = 60_000L))
-    }
-
-    @Test
-    fun `unknown duration is never an end`() {
-        assertFalse(stalled(pos = 5_000L, dur = 0L, buffering = true, bufferingFor = 60_000L))
-    }
-
-    @Test
-    fun `progress tracker reports how long the playhead held still`() {
-        val t = PositionProgressTracker()
-        assertTrue(t.poll(1_000L, 10_000L) == 0L)
-        assertTrue(t.poll(1_000L, 11_000L) == 1_000L)
-        assertTrue(t.poll(1_000L, 13_000L) == 3_000L)
-        assertTrue(t.poll(1_500L, 14_000L) == 0L)
+    fun `buffering and a stalled playhead cannot hand off without ENDED`() {
+        assertFalse(autoplayMayFireOnEnded(false, true, true, false, false, false))
+        assertFalse(autoplayMayFireOnEnded(false, true, true, false, false, true))
+        assertTrue(autoplayMayFireOnEnded(true, true, true, false, false, false))
     }
 
     @Test
