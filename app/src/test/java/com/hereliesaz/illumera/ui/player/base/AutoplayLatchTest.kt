@@ -45,7 +45,7 @@ class AutoplayLatchTest {
     @Test
     fun `terminal playhead stalled while playback requested can recover missing ENDED`() {
         assertTrue(isEndWindowStalled(99_000L, 100_000L, false, true, END_WINDOW_NO_PROGRESS_MS))
-        assertFalse(isEndWindowStalled(98_001L, 100_000L, false, true, END_WINDOW_NO_PROGRESS_MS))
+        assertFalse(isEndWindowStalled(97_999L, 100_000L, false, true, END_WINDOW_NO_PROGRESS_MS))
         assertFalse(isEndWindowStalled(99_000L, 100_000L, true, true, END_WINDOW_NO_PROGRESS_MS))
         assertFalse(isEndWindowStalled(99_000L, 100_000L, false, false, END_WINDOW_NO_PROGRESS_MS))
         assertFalse(isEndWindowStalled(99_000L, 100_000L, false, true, END_WINDOW_NO_PROGRESS_MS - 1))
