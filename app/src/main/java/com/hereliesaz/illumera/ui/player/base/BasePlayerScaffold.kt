@@ -503,41 +503,11 @@ fun BasePlayerScaffold(
     LaunchedEffect(
         uiState.isEnded, autoplayFired, endConsumed, nextEpisodeInfo != null, autoplayEnabled, autoplayCancelled, hasError
     ) {
-        if (uiState.isEnded && !endConsumed &&
-            autoplayMayFire(autoplayEnabled, nextEpisodeInfo != null, autoplayCancelled, autoplayFired, hasError)
+        if (autoplayMayFireOnEnded(
+                uiState.isEnded, autoplayEnabled, nextEpisodeInfo != null, autoplayCancelled, autoplayFired, hasError
+            ) && !endConsumed
         ) {
             fireNext()
-        }
-    }
-
-    // The player sometimes never reports ENDED at the very end (a last chunk that never arrives, a
-    // stuck buffer): treat a playhead at the end, or buffering for long inside the end window, as
-    // the end so the next episode doesn't wait on a signal that won't come.
-    var bufferingSinceMs by remember(playbackController) { mutableLongStateOf(0L) }
-    LaunchedEffect(uiState.isBuffering) {
-        bufferingSinceMs = if (uiState.isBuffering) android.os.SystemClock.elapsedRealtime() else 0L
-    }
-    LaunchedEffect(
-        playbackController, uiState.isEnded, uiState.isBuffering, autoplayFired, endConsumed, nextEpisodeInfo != null,
-        autoplayEnabled, autoplayCancelled, hasError, uiState.durationMs
-    ) {
-        if (uiState.isEnded || endConsumed || uiState.durationMs <= 0L ||
-            !autoplayMayFire(autoplayEnabled, nextEpisodeInfo != null, autoplayCancelled, autoplayFired, hasError)
-        ) return@LaunchedEffect
-        val progress = PositionProgressTracker()
-        while (true) {
-            delay(1_000L)
-            val now = android.os.SystemClock.elapsedRealtime()
-            val buffering = if (uiState.isBuffering && bufferingSinceMs > 0L) now - bufferingSinceMs else 0L
-            val noProgress = progress.poll(uiState.positionMs, now)
-            if (isEndWindowStalled(
-                    uiState.positionMs, uiState.durationMs, uiState.isPlaying, uiState.playWhenReady,
-                    uiState.isBuffering, buffering, noProgress
-                )
-            ) {
-                fireNext()
-                return@LaunchedEffect
-            }
         }
     }
 
