@@ -149,7 +149,7 @@ class SimilarTitlesEngine @Inject constructor(
             val items = ranked
                 .filter {
                     it.id !in exclude && it.id !in usedItems && tasteStore.tasteOf(it.id) != Taste.DISLIKE &&
-                        !profile.isExcluded(it.id)
+                        !profile.isExcludedForType(if (it.type == "movie") "movie" else "series", it.id)
                 }
                 .take(MAX_ROW)
             if (items.size < MIN_ROW) return@mapNotNull null

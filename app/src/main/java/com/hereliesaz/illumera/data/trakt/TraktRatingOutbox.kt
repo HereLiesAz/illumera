@@ -23,11 +23,29 @@ class TraktRatingOutbox(private val prefs: SharedPreferences) {
     data class Entry(val id: String, val type: String, val rating: Int?, val atMs: Long)
 
     fun mark(profileId: Int, id: String, type: String, rating: Int?, atMs: Long = System.currentTimeMillis()) {
-        prefs.edit { putString(key(profileId, id), "${rating ?: 0}|$type|$atMs") }
+        synchronized(this) {
+            prefs.edit { putString(key(profileId, id), "${rating ?: 0}|$type|$atMs") }
+        }
     }
 
     fun clear(profileId: Int, id: String) {
-        prefs.edit { remove(key(profileId, id)) }
+        synchronized(this) {
+            prefs.edit { remove(key(profileId, id)) }
+        }
+    }
+
+    /** Removes only the exact outbox value that the remote request acknowledged. */
+    fun clearIfMatches(profileId: Int, entry: Entry): Boolean = synchronized(this) {
+        val stored = prefs.getString(key(profileId, entry.id), null) ?: return@synchronized false
+        val parts = stored.split('|')
+        val rating = parts.firstOrNull()?.toIntOrNull()?.takeIf { it in 1..10 }
+        val type = parts.getOrNull(1)
+        val atMs = parts.getOrNull(2)?.toLongOrNull()
+        if (rating != entry.rating || type != entry.type || atMs != entry.atMs) {
+            return@synchronized false
+        }
+        prefs.edit { remove(key(profileId, entry.id)) }
+        true
     }
 
     fun clearProfile(profileId: Int) {

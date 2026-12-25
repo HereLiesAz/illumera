@@ -103,9 +103,18 @@ class TraktSignalSyncer @Inject constructor(
                 // Only a rating that changed on Trakt moves the local verdict, so a verdict set
                 // while write-back is off isn't undone by the next pull.
                 if (previous?.rating != rating) {
-                    TasteProfile.tasteFor(rating)?.let { verdict ->
+                    val verdict = TasteProfile.tasteFor(rating)
+                    if (verdict != null) {
                         if (ids.none { knownTastes[it]?.taste == verdict }) {
                             tasteChanges += TasteStore.Change(ids, type, title, verdict, genres)
+                        }
+                    } else {
+                        // A Trakt rating becoming neutral removes the verdict that rating
+                        // previously imported, but must not erase a newer local choice.
+                        val importedVerdict = previous?.takeIf { it.ratedFromTrakt }
+                            ?.rating?.let(TasteProfile::tasteFor)
+                        if (importedVerdict != null && ids.any { knownTastes[it]?.taste == importedVerdict }) {
+                            tasteChanges += TasteStore.Change(ids, type, title, null, genres)
                         }
                     }
                 }
@@ -202,7 +211,7 @@ class TraktSignalSyncer @Inject constructor(
             complete = recommendationsComplete,
             since = startedAt
         )
-        return true
+        return recommendationsComplete
     }
 
     // ── History dates ──
@@ -270,8 +279,10 @@ class TraktSignalSyncer @Inject constructor(
         }
         if (!settings.isEnabled(profileId) || authManager.getAccessToken() == null) return
         val id = ids.firstOrNull { traktIdsFor(it) != null } ?: return
-        outbox.mark(profileId, id, type, rating)
-        send(profileId, TraktRatingOutbox.Entry(id, type, rating, System.currentTimeMillis()))
+        val atMs = System.currentTimeMillis()
+        val entry = TraktRatingOutbox.Entry(id, type, rating, atMs)
+        outbox.mark(profileId, id, type, rating, atMs)
+        send(profileId, entry)
     }
 
     /** Re-sends rating changes Trakt hasn't confirmed. */
@@ -281,7 +292,10 @@ class TraktSignalSyncer @Inject constructor(
     }
 
     private suspend fun send(profileId: Int, entry: TraktRatingOutbox.Entry) {
-        val ids = traktIdsFor(entry.id) ?: return outbox.clear(profileId, entry.id)
+        val ids = traktIdsFor(entry.id) ?: run {
+            outbox.clearIfMatches(profileId, entry)
+            return
+        }
         val item = TraktSyncItem(
             ids = ids,
             rating = entry.rating,
@@ -296,7 +310,7 @@ class TraktSignalSyncer @Inject constructor(
             // Only a permanent client error drops the entry. 401/403 (token expired or revoked),
             // 408, 420/423 (account limits) and 429 can clear up, so the verdict stays queued.
             if (response.isSuccessful || response.code() in PERMANENT_CLIENT_ERRORS) {
-                outbox.clear(profileId, entry.id)
+                outbox.clearIfMatches(profileId, entry)
             }
             if (response.isSuccessful && entry.rating != null) {
                 // Trakt now holds this rating, so a later disappearance from the list is a removal.

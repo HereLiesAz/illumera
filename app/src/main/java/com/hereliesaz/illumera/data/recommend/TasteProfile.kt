@@ -44,6 +44,14 @@ class TasteProfile(
     private fun verdictOf(ids: Array<out String?>): Taste? =
         ids.firstNotNullOfOrNull { id -> id?.let { tastes[it]?.taste ?: tastes[ProfileSignals.rootId(it)]?.taste } }
 
+    private fun verdictOf(type: String, ids: Array<out String?>): Taste? =
+        ids.firstNotNullOfOrNull { id ->
+            id?.let { raw ->
+                tastes[raw]?.takeIf { it.type == type }?.taste
+                    ?: tastes[ProfileSignals.rootId(raw)]?.takeIf { it.type == type }?.taste
+            }
+        }
+
     /** The rating the viewer gave on Trakt (1-10), if any. */
     fun ratingOf(vararg ids: String?): Int? = signalOf(ids)?.rating
 
@@ -56,6 +64,17 @@ class TasteProfile(
             if ((s.rating ?: 11) <= LOW_RATING) return true
         }
         return verdictOf(ids) == Taste.DISLIKE
+    }
+
+    /** Like [isExcluded], but TMDB aliases are resolved in the candidate's media-type namespace. */
+    fun isExcludedForType(type: String, vararg ids: String?): Boolean {
+        val s = signals.findTyped(type, *ids)
+        if (s != null) {
+            if ("recommendations" in s.hidden || "dropped" in s.hidden) return true
+            if (s.stremioRemoved) return true
+            if ((s.rating ?: 11) <= LOW_RATING) return true
+        }
+        return verdictOf(type, ids) == Taste.DISLIKE
     }
 
     /**

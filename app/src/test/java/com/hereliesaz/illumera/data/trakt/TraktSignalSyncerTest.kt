@@ -29,6 +29,7 @@ import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.ResponseBody.Companion.toResponseBody
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
@@ -133,6 +134,21 @@ class TraktSignalSyncerTest {
 
         assertNull(store.snapshot().find("tt0113277"))
         assertTrue(applied.any { it.title == "Heat" && it.taste == null })
+    }
+
+    @Test
+    fun aTraktRatingBecomingNeutralClearsItsImportedVerdict() = runTest {
+        val rated = """[{"rated_at":"2024-01-01T00:00:00.000Z","rating":3,"type":"movie","movie":{"title":"Bad","ids":{"imdb":"tt0000003"}}}]"""
+        stubRatings(movies = rated, shows = "[]")
+        syncer.syncRatings(1)
+        verdicts.value = mapOf("tt0000003" to TasteEntry("tt0000003", "movie", "Bad", Taste.DISLIKE))
+        applied.clear()
+
+        val neutral = rated.replace("\"rating\":3", "\"rating\":5")
+        stubRatings(movies = neutral, shows = "[]")
+        syncer.syncRatings(1)
+
+        assertTrue(applied.any { it.title == "Bad" && it.taste == null })
     }
 
     @Test
@@ -375,11 +391,22 @@ class TraktSignalSyncerTest {
         coEvery { api.getHidden(any(), any(), any(), any()) } returns Response.success(emptyList())
         coEvery { api.getHidden("recommendations", "movie", any(), any()) } returns
             Response.error(403, "".toResponseBody("text/plain".toMediaType()))
-        assertTrue(syncer.syncHidden(1))
+        assertFalse("an incomplete recommendations read must be retried", syncer.syncHidden(1))
         assertTrue(hiddenStore.ids.value.contains("tt0000070"))
     }
 
     private fun status(code: Int) = Response.error<TraktSyncResponse>(code, "".toResponseBody("text/plain".toMediaType()))
+
+    @Test
+    fun acknowledgingAnOlderRatingDoesNotClearANewerOutboxEntry() {
+        outbox.mark(1, "tt1", "movie", 8, 1_000L)
+        val acknowledged = outbox.pending(1).single()
+        outbox.mark(1, "tt1", "movie", 10, 2_000L)
+
+        assertFalse(outbox.clearIfMatches(1, acknowledged))
+        assertEquals(10, outbox.pending(1).single().rating)
+        assertEquals(2_000L, outbox.pending(1).single().atMs)
+    }
 
     // ── Outbox 4xx handling ──
 
