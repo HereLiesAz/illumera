@@ -44,6 +44,14 @@ class TasteProfile(
     private fun verdictOf(ids: Array<out String?>): Taste? =
         ids.firstNotNullOfOrNull { id -> id?.let { tastes[it]?.taste ?: tastes[ProfileSignals.rootId(it)]?.taste } }
 
+    private fun verdictOf(type: String, ids: Array<out String?>): Taste? =
+        ids.firstNotNullOfOrNull { id ->
+            id?.let { raw ->
+                tastes[raw]?.takeIf { it.type == type }?.taste
+                    ?: tastes[ProfileSignals.rootId(raw)]?.takeIf { it.type == type }?.taste
+            }
+        }
+
     /** The rating the viewer gave on Trakt (1-10), if any. */
     fun ratingOf(vararg ids: String?): Int? = signalOf(ids)?.rating
 
@@ -66,7 +74,7 @@ class TasteProfile(
             if (s.stremioRemoved) return true
             if ((s.rating ?: 11) <= LOW_RATING) return true
         }
-        return verdictOf(ids) == Taste.DISLIKE
+        return verdictOf(type, ids) == Taste.DISLIKE
     }
 
     /**
