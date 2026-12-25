@@ -279,8 +279,10 @@ class TraktSignalSyncer @Inject constructor(
         }
         if (!settings.isEnabled(profileId) || authManager.getAccessToken() == null) return
         val id = ids.firstOrNull { traktIdsFor(it) != null } ?: return
-        outbox.mark(profileId, id, type, rating)
-        send(profileId, TraktRatingOutbox.Entry(id, type, rating, System.currentTimeMillis()))
+        val atMs = System.currentTimeMillis()
+        val entry = TraktRatingOutbox.Entry(id, type, rating, atMs)
+        outbox.mark(profileId, id, type, rating, atMs)
+        send(profileId, entry)
     }
 
     /** Re-sends rating changes Trakt hasn't confirmed. */
