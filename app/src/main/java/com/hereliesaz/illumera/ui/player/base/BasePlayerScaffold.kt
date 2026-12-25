@@ -509,22 +509,25 @@ fun BasePlayerScaffold(
         }
     }
 
-    // Recovery for players that reach the actual end but never emit ENDED. This is deliberately
-    // narrower than a buffering timeout: a stall elsewhere in the final minute is not completion.
+    // The coroutine must observe current player state without restarting its no-progress timer
+    // on every progress emission. LaunchedEffect's keys intentionally exclude position/playing.
+    val latestUiState by rememberUpdatedState(uiState)
     LaunchedEffect(
         playbackController, uiState.isEnded, autoplayFired, endConsumed, nextEpisodeInfo != null,
         autoplayEnabled, autoplayCancelled, hasError, uiState.durationMs
     ) {
-        if (uiState.isEnded || endConsumed || uiState.durationMs <= 0L ||
+        if (latestUiState.isEnded || endConsumed || latestUiState.durationMs <= 0L ||
             !autoplayMayFire(autoplayEnabled, nextEpisodeInfo != null, autoplayCancelled, autoplayFired, hasError)
         ) return@LaunchedEffect
         val progress = PositionProgressTracker()
         while (true) {
             delay(1_000L)
+            val current = latestUiState
+            if (current.isEnded) return@LaunchedEffect
             val now = android.os.SystemClock.elapsedRealtime()
-            val noProgress = progress.poll(uiState.positionMs, now)
+            val noProgress = progress.poll(current.positionMs, now)
             if (isEndWindowStalled(
-                    uiState.positionMs, uiState.durationMs, uiState.isPlaying, uiState.playWhenReady, noProgress
+                    current.positionMs, current.durationMs, current.isPlaying, current.playWhenReady, noProgress
                 )
             ) {
                 fireNext()
