@@ -1,0 +1,24 @@
+{
+  "repository": "HereLiesAz/illumera",
+  "repository_id": "1345505866",
+  "workflow_path": ".github/workflows/android-github-release.yml",
+  "execution_repository": "Azcamehere/workflows-overflow",
+  "run_id": "51758709083",
+  "attempt": "1",
+  "created_at": "2026-12-25T08:54:48Z",
+  "conclusion": "success",
+  "target_sha": "7d06ffc879271a061eee6f593ed9fdca9d3f5b9e",
+  "target_ref": "main",
+  "event": "workflow_dispatch",
+  "archive": {
+    "status": "complete",
+    "bytes": 204765,
+    "parts": [
+      {
+        "name": "logs.zip",
+        "bytes": 204765,
+        "sha": "2cfc4cf8ddac4fee958eef3d790dadeaf3c1c711"
+      }
+    ]
+  }
+}
