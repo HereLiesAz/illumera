@@ -71,6 +71,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
 import com.hereliesaz.illumera.ui.components.shimmer
 import com.hereliesaz.illumera.ui.util.longPressClick
@@ -340,7 +341,19 @@ fun DetailsScreen(
     val sidebarOpen = sidebarState !is SidebarState.Closed
     // A web-page source being searched for its video (see onSourceSelected).
     var resolvingWebLink by remember { mutableStateOf(false) }
+    var webLinkGeneration by remember { mutableIntStateOf(0) }
+    var webLinkJob by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
     val webLinkScope = rememberCoroutineScope()
+    LaunchedEffect(sidebarOpen, state.activeStreamRequestId, pendingPlaybackId) {
+        if (!sidebarOpen || webLinkJob != null) {
+            // Back/close or a different episode/source request abandons the old resolver.
+            // A late result must not start playback or clear a newer request's loading state.
+            webLinkGeneration++
+            webLinkJob?.cancel()
+            webLinkJob = null
+            resolvingWebLink = false
+        }
+    }
     val showLoadingOverlay = (state.isLoadingStreams && sidebarState is SidebarState.Closed) || isTrailerLoading ||
         resolvingWebLink
     val backgroundBlur by animateDpAsState(
@@ -1142,31 +1155,45 @@ fun DetailsScreen(
                         // A web page may hold a video (many sources are just that): play it in the
                         // app, as Stremio's web player does. A page with none (e.g. a song list)
                         // opens in the browser.
+                        webLinkJob?.cancel()
+                        val requestGeneration = ++webLinkGeneration
+                        val requestedPlaybackId = pendingPlaybackId
+                        val requestedStreamRequestId = state.activeStreamRequestId
                         resolvingWebLink = true
-                        webLinkScope.launch {
-                            val video = try {
-                                resolveWebLink(externalUrl)
-                            } catch (cancelled: kotlinx.coroutines.CancellationException) {
-                                throw cancelled
-                            } catch (_: Exception) {
-                                null
-                            } finally {
-                                resolvingWebLink = false
-                            }
-                            if (video != null) {
-                                val hints = stream.behaviorHints ?: com.hereliesaz.illumera.data.model.stremio.StreamBehaviorHints()
-                                val proxy = hints.proxyHeaders ?: com.hereliesaz.illumera.data.model.stremio.StreamProxyHeaders()
-                                viewModel.selectStreamForPlayback(
-                                    stream.copy(
-                                        url = video.url,
-                                        externalUrl = null,
-                                        behaviorHints = hints.copy(
-                                            proxyHeaders = proxy.copy(request = proxy.request.orEmpty() + video.headers)
+                        webLinkJob = webLinkScope.launch {
+                            try {
+                                val video = try {
+                                    resolveWebLink(externalUrl)
+                                } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                                    throw cancelled
+                                } catch (_: Exception) {
+                                    null
+                                }
+                                // The episode/source may have changed while the page was resolving.
+                                // Only the request that still owns the sidebar may publish a result.
+                                val requestStillActive =
+                                    requestGeneration == webLinkGeneration &&
+                                    pendingPlaybackId == requestedPlaybackId &&
+                                    viewModel.state.value.activeStreamRequestId == requestedStreamRequestId &&
+                                    viewModel.state.value.sidebarState !is SidebarState.Closed
+                                if (!requestStillActive) return@launch
+                                if (video != null) {
+                                    val hints = stream.behaviorHints ?: com.hereliesaz.illumera.data.model.stremio.StreamBehaviorHints()
+                                    val proxy = hints.proxyHeaders ?: com.hereliesaz.illumera.data.model.stremio.StreamProxyHeaders()
+                                    viewModel.selectStreamForPlayback(
+                                        stream.copy(
+                                            url = video.url,
+                                            externalUrl = null,
+                                            behaviorHints = hints.copy(
+                                                proxyHeaders = proxy.copy(request = proxy.request.orEmpty() + video.headers)
+                                            )
                                         )
                                     )
-                                )
-                            } else {
-                                context.openExternalLink(externalUrl)
+                                } else {
+                                    context.openExternalLink(externalUrl)
+                                }
+                            } finally {
+                                if (requestGeneration == webLinkGeneration) resolvingWebLink = false
                             }
                         }
                     }

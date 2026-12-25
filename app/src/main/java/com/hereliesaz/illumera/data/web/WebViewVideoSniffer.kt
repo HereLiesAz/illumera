@@ -42,11 +42,21 @@ class WebViewVideoSniffer @Inject constructor(
 
     @SuppressLint("SetJavaScriptEnabled")
     private suspend fun watch(pageUrl: String, requestHeaders: Map<String, String>): ResolvedWebVideo? {
-        val found = java.util.Collections.synchronizedSet(LinkedHashSet<String>())
+        // Keep the headers from the exact WebView request that successfully asked for each
+        // candidate. Cross-origin iframe players often require their own Referer/Origin/auth.
+        val found = java.util.Collections.synchronizedMap(LinkedHashMap<String, Map<String, String>>())
         val first = CompletableDeferred<Unit>()
-        fun note(address: String?) {
+        fun note(address: String?, headers: Map<String, String> = emptyMap()) {
             val url = address?.trim().orEmpty()
-            if (isSniffableVideoUrl(url) && found.add(url)) first.complete(Unit)
+            if (!isSniffableVideoUrl(url)) return
+            val added = synchronized(found) {
+                if (found.containsKey(url)) false
+                else {
+                    found[url] = headers.toMap()
+                    true
+                }
+            }
+            if (added) first.complete(Unit)
         }
         val web = WebView(context)
         try {
@@ -67,7 +77,7 @@ class WebViewVideoSniffer @Inject constructor(
             web.webViewClient = object : WebViewClient() {
                 // Runs on a worker thread for every request the page and its frames make.
                 override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse? {
-                    note(request.url.toString())
+                    note(request.url.toString(), request.requestHeaders)
                     return null
                 }
 
@@ -88,12 +98,15 @@ class WebViewVideoSniffer @Inject constructor(
                 nudger.cancel()
                 // A master playlist or a better quality often follows the first request.
                 delay(SETTLE_MS)
-                val best = pickBestVideo(synchronized(found) { found.toList() }) ?: return@coroutineScope null
+                val candidates = synchronized(found) { found.keys.toList() }
+                val best = pickBestVideo(candidates) ?: return@coroutineScope null
+                val mediaRequestHeaders = synchronized(found) { found[best].orEmpty() }
                 val cookies = CookieManager.getInstance().getCookie(best)
                     ?: CookieManager.getInstance().getCookie(pageUrl)
                 ResolvedWebVideo(
                     best,
-                    playbackHeaders(pageUrl) + requestHeaders + listOfNotNull(cookies?.let { "Cookie" to it })
+                    playbackHeaders(pageUrl) + requestHeaders + mediaRequestHeaders +
+                        listOfNotNull(cookies?.let { "Cookie" to it })
                 )
             }
         } finally {

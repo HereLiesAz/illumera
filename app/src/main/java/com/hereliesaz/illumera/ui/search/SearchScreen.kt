@@ -135,7 +135,11 @@ fun SearchScreen(
     // it first and never reaches this handler.) Once focus is on the rail, this handler stands
     // down and the main-root Back (MainRootBackHandler) opens the menu.
     BackHandler(enabled = isResultsFocused || isFieldFocused) {
-        if (isResultsFocused) runCatching { entryRequester.requestFocus() } else goToRail()
+        // The field is inside the results Box, so both flags can be true while it has focus.
+        // Treat field focus as the inner-most destination and leave Search from there.
+        if (isFieldFocused) goToRail()
+        else if (isResultsFocused) runCatching { entryRequester.requestFocus() }
+        else goToRail()
     }
 
     // Back from a Details page or the grid lands on the card that opened it; a fresh
