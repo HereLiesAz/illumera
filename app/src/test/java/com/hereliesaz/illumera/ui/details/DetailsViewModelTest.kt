@@ -188,7 +188,8 @@ class DetailsViewModelTest {
         assertEquals("series", viewModel.state.value.activeStreamMediaType)
         assertFalse(viewModel.state.value.isLoadingStreams)
 
-        viewModel.selectStreamForPlayback(stream)
+        val resolvedStream = stream.copy(url = "https://resolved.example/video.m3u8", externalUrl = null)
+        viewModel.selectStreamForPlayback(resolvedStream)
         advanceUntilIdle()
 
         // Playback is emitted at once with the generic subtitles: matches for the exact file
@@ -196,7 +197,8 @@ class DetailsViewModelTest {
         coVerify(exactly = 0) {
             subtitleRepository.getSubtitlesForStream(any(), any(), any(), any())
         }
-        assertSame(stream, viewModel.state.value.autoPlayStream)
+        assertSame(resolvedStream, viewModel.state.value.autoPlayStream)
+        assertTrue(viewModel.state.value.availableStreams.contains(resolvedStream))
         assertEquals(listOf(generic), viewModel.state.value.addonSubtitles)
         assertFalse(viewModel.state.value.isLoadingStreams)
     }
