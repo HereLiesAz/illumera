@@ -6,7 +6,11 @@ import com.hereliesaz.illumera.data.taste.TasteStore
 import com.hereliesaz.illumera.domain.DashboardTab
 import io.mockk.every
 import io.mockk.mockk
+import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.job
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
@@ -63,6 +67,9 @@ class HomeViewModelFocusTest {
 
     @After
     fun tearDown() {
+        // displayState derives on Dispatchers.Default; a producer left running outlives resetMain
+        // and its exception fails whichever runTest comes next.
+        runBlocking { viewModel.viewModelScope.coroutineContext.job.cancelAndJoin() }
         Dispatchers.resetMain()
     }
 

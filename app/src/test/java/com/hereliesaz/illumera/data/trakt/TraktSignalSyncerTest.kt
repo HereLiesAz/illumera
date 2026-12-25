@@ -229,11 +229,20 @@ class TraktSignalSyncerTest {
 
     @Test
     fun anUnsupportedHiddenSectionReadsAsEmptyButAServerErrorDoesNot() = runTest {
-        coEvery { api.getHidden(any(), any(), any(), any()) } returns
+        coEvery { api.getHidden(any(), any(), any(), any()) } returns Response.success(emptyList())
+        coEvery { api.getHidden("calendar", any(), any(), any()) } returns
             Response.error(422, "".toResponseBody("text/plain".toMediaType()))
         assertTrue(syncer.syncHidden(1))
-        coEvery { api.getHidden(any(), any(), any(), any()) } returns
+        coEvery { api.getHidden("calendar", any(), any(), any()) } returns
             Response.error(503, "".toResponseBody("text/plain".toMediaType()))
+        assertTrue(!syncer.syncHidden(1))
+    }
+
+    /** Recommendations drives the app's own hides, so no error there may read as "nothing hidden". */
+    @Test
+    fun anUnreadableRecommendationsSectionNeverCountsAsSynced() = runTest {
+        coEvery { api.getHidden("recommendations", any(), any(), any()) } returns
+            Response.error(422, "".toResponseBody("text/plain".toMediaType()))
         assertTrue(!syncer.syncHidden(1))
     }
 

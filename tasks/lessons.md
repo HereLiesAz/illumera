@@ -20,3 +20,5 @@
 - Shared profile-runtime tables must be read and reconciled under `withActiveProfileRuntime(profileId)`; release the lock for network work, then re-read local rows and history under the same profile lock before writing.
 - Treat TMDB ids as media-type scoped. Use `ProfileSignals.findTyped` for candidate exclusions so a movie's rating/hidden signal cannot suppress an unrelated show with the same numeric TMDB id.
 - Async work started from a Details source sidebar must be cancelled when that request is abandoned and must re-check the captured playback ID/request generation before publishing; never let a late result attach itself to whichever episode happens to be selected later.
+- `UncaughtExceptionsBeforeTest` blames the wrong test: the failure is an exception leaked by an earlier one. Read the suppressed cause in the CI log before touching the named test.
+- When a sync rule tightens (e.g. Trakt's `recommendations` hides must never read as empty on a 4xx), run the full unit suite and update the tests that encoded the old rule in the same PR.
