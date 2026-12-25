@@ -343,9 +343,10 @@ fun DetailsScreen(
     var webLinkGeneration by remember { mutableIntStateOf(0) }
     var webLinkJob by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
     val webLinkScope = rememberCoroutineScope()
-    LaunchedEffect(sidebarOpen) {
-        if (!sidebarOpen) {
-            // Back/close abandons the source request. A late resolver must not start playback.
+    LaunchedEffect(sidebarOpen, state.activeStreamRequestId, pendingPlaybackId) {
+        if (!sidebarOpen || webLinkJob != null) {
+            // Back/close or a different episode/source request abandons the old resolver.
+            // A late result must not start playback or clear a newer request's loading state.
             webLinkGeneration++
             webLinkJob?.cancel()
             webLinkJob = null
