@@ -19,3 +19,4 @@
 - Never advance a sync cursor after a partial or truncated read, even when other sections succeeded; preserve the previous cursor so the failed section is retried.
 - Shared profile-runtime tables must be read and reconciled under `withActiveProfileRuntime(profileId)`; release the lock for network work, then re-read local rows and history under the same profile lock before writing.
 - Treat TMDB ids as media-type scoped. Use `ProfileSignals.findTyped` for candidate exclusions so a movie's rating/hidden signal cannot suppress an unrelated show with the same numeric TMDB id.
+- Async work started from a Details source sidebar must be cancelled when that request is abandoned and must re-check the captured playback ID/request generation before publishing; never let a late result attach itself to whichever episode happens to be selected later.
