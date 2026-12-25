@@ -71,6 +71,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
 import com.hereliesaz.illumera.ui.components.shimmer
 import com.hereliesaz.illumera.ui.util.longPressClick
