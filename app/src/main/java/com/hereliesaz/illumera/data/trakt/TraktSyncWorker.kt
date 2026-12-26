@@ -44,12 +44,13 @@ class TraktSyncWorker(
         val profileId = profiles.getLastActiveProfileId() ?: return Result.success()
         if (deps.traktAuthManager().getAccessToken() == null) return Result.success()
         return try {
-            // Hold the profile runtime so a profile switch can't swap history tables mid-sync.
-            profiles.withActiveProfileRuntime(profileId) {
-                deps.traktIntegration().drainPending()
-                deps.traktSyncManager().checkAndSync()
-                deps.traktCalendarSync().refresh()
-            }
+            runTraktBackgroundSync(
+                profiles,
+                profileId,
+                deps.traktIntegration(),
+                deps.traktSyncManager(),
+                deps.traktCalendarSync()
+            )
             Result.success()
         } catch (cancelled: CancellationException) {
             throw cancelled
@@ -77,4 +78,23 @@ class TraktSyncWorker(
                 .enqueueUniquePeriodicWork(WORK_NAME, ExistingPeriodicWorkPolicy.KEEP, request)
         }
     }
+}
+
+/**
+ * One background pass. The calendar refresh takes the profile runtime itself, and that mutex is
+ * not reentrant: calling it while holding the runtime deadlocks every later playback start.
+ */
+internal suspend fun runTraktBackgroundSync(
+    profiles: ProfileConfigurationManager,
+    profileId: Int,
+    integration: TraktIntegration,
+    syncManager: TraktSyncManager,
+    calendarSync: TraktCalendarSync
+) {
+    // Hold the profile runtime so a profile switch can't swap history tables mid-sync.
+    profiles.withActiveProfileRuntime(profileId) {
+        integration.drainPending()
+        syncManager.checkAndSync()
+    }
+    calendarSync.refresh()
 }

@@ -22,3 +22,4 @@
 - Async work started from a Details source sidebar must be cancelled when that request is abandoned and must re-check the captured playback ID/request generation before publishing; never let a late result attach itself to whichever episode happens to be selected later.
 - `UncaughtExceptionsBeforeTest` blames the wrong test: the failure is an exception leaked by an earlier one. Read the suppressed cause in the CI log before touching the named test.
 - When a sync rule tightens (e.g. Trakt's `recommendations` hides must never read as empty on a 4xx), run the full unit suite and update the tests that encoded the old rule in the same PR.
+- `ProfileConfigurationManager.withActiveProfileRuntime` is a non-reentrant mutex that playback start also waits on. Before adding a lock inside a function, grep its callers for ones that already hold it; a nested call freezes Play until the app is killed.
