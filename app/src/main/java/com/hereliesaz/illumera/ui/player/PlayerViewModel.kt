@@ -140,6 +140,14 @@ class PlayerViewModel @Inject constructor(
         }
     }
 
+    /**
+     * Whether playback may move to the next episode by itself. A clip that is not the episode
+     * (a debrid service's "still downloading" video, a dead link's notice) ends like any other
+     * video, and that end must not count as having watched the episode.
+     */
+    fun mayAutoplayNext(enabled: Boolean, mediaType: String, durationMs: Long): Boolean =
+        enabled && classifyDuration(mediaType, durationMs) == PlaybackDurationStatus.NORMAL
+
     fun isCompleted(positionMs: Long, durationMs: Long, mediaType: String = ""): Boolean {
         if (durationMs <= 0L) return false
         if (mediaType.isNotBlank() && classifyDuration(mediaType, durationMs) != PlaybackDurationStatus.NORMAL) return false
