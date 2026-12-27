@@ -7,6 +7,8 @@ import androidx.media3.exoplayer.source.MergingMediaSource
 import io.mockk.mockk
 import io.mockk.slot
 import io.mockk.verify
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -25,6 +27,15 @@ class PreviewSourceTest {
         val source = slot<MediaSource>()
         verify { player.setMediaSource(capture(source)) }
         assertTrue(source.captured is MergingMediaSource)
+    }
+
+    @Test
+    fun `filling the cache drops only the oldest pairing`() {
+        for (i in 0..300) PreviewAudioTracks.remember("v$i", "a$i")
+
+        assertNull(PreviewAudioTracks.audioFor("v0"))
+        assertEquals("a200", PreviewAudioTracks.audioFor("v200"))
+        assertEquals("a300", PreviewAudioTracks.audioFor("v300"))
     }
 
     @Test

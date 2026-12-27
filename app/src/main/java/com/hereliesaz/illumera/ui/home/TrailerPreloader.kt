@@ -36,14 +36,19 @@ private fun previewSourceFactory() =
  * around as that one URL, so the pairing is looked up when a player is loaded.
  */
 internal object PreviewAudioTracks {
-    private val tracks = java.util.concurrent.ConcurrentHashMap<String, String>()
+    // Oldest out: clearing the lot would silence previews whose video URL is still cached.
+    private val tracks = object : LinkedHashMap<String, String>(16, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, String>?) = size > 256
+    }
+
+    @Synchronized
 
     fun remember(videoUrl: String, audioUrl: String?) {
         if (audioUrl.isNullOrBlank()) return
-        if (tracks.size > 128) tracks.clear()
         tracks[videoUrl] = audioUrl
     }
 
+    @Synchronized
     fun audioFor(videoUrl: String): String? = tracks[videoUrl]
 }
 
