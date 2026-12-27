@@ -1,5 +1,7 @@
 package com.hereliesaz.illumera.ui.player.base
 
+import com.hereliesaz.illumera.ui.player.resumePositionFor
+
 /** How long a hand-off may show no sign of life (loading or a source list) before it counts as failed. */
 internal const val AUTOPLAY_HAND_OFF_TIMEOUT_MS = 8_000L
 
@@ -65,3 +67,12 @@ internal fun mayStartAutoplayCountdown(isReady: Boolean, hasRenderedFirstFrame: 
 
 internal fun isCurrentPlaybackLoad(startupPreparedToken: Long?, loadToken: Long): Boolean =
     startupPreparedToken == loadToken
+
+/**
+ * Where to seek once the file is ready. A saved resume point is checked against the file's real
+ * length: it may have been estimated from a percentage and a listed runtime (Trakt), or saved from
+ * a longer cut, and seeking to the end plays seconds, ends, and autoplay skips the episode.
+ * A position carried across a source switch is where the viewer is, and is kept.
+ */
+internal fun startPositionOnReady(pendingMs: Long, savedResumeMs: Long, durationMs: Long): Long =
+    if (pendingMs == savedResumeMs) resumePositionFor(pendingMs, durationMs) else pendingMs

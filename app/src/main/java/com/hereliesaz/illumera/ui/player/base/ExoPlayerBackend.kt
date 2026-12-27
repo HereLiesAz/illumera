@@ -396,6 +396,8 @@ class ExoPlayerBackend(
     private var pendingHintTrackRefresh: Boolean = false
     private var hintTrackRefreshJob: Job? = null
     private var pendingStartPositionMs: Long = 0L
+    /** The start position asked for by [load]: a saved resume point, not a mid-play switch. */
+    private var savedResumePositionMs = 0L
     private var isTorrentStream: Boolean = false
     private var cachedIsTvDevice: Boolean? = null
     private val sharedExtractorsFactory by lazy { createExtractorsFactory() }
@@ -451,11 +453,13 @@ class ExoPlayerBackend(
                 if (pendingSeekMs > 0L) {
                     pendingStartPositionMs = 0L
                     exoPlayer?.let { p ->
+                        val startMs = startPositionOnReady(pendingSeekMs, savedResumePositionMs, p.duration)
+                        if (startMs <= 0L) return@let
                         p.setSeekParameters(
                             if (isTorrentStream) SeekParameters.NEXT_SYNC
                             else SeekParameters.CLOSEST_SYNC
                         )
-                        p.seekTo(pendingSeekMs)
+                        p.seekTo(startMs)
                     }
                 }
                 if (pendingHintTrackRefresh) {
@@ -678,6 +682,7 @@ class ExoPlayerBackend(
 
     override fun load(request: PlayerLoadRequest) {
         if (released) return
+        savedResumePositionMs = request.startPositionMs
         sourceSubtitleResolutionJob?.cancel()
         sourceSubtitleResolutionJob = null
         sourceSelectionGeneration++
