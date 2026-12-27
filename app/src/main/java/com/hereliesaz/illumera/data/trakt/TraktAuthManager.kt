@@ -64,6 +64,11 @@ class TraktAuthManager @Inject constructor(
         private const val KEY_REFRESH_TOKEN = "refresh_token"
         private const val KEY_EXPIRES_AT = "expires_at"
 
+        /** Bounds on how long a rate-limited refresh waits, and the wait when Trakt names none. */
+        private const val MIN_REFRESH_BACKOFF_SEC = 60L
+        private const val DEFAULT_REFRESH_BACKOFF_SEC = 300L
+        private const val MAX_REFRESH_BACKOFF_SEC = 3_600L
+
         /**
          * Refreshes in flight, keyed by the refresh-token VALUE and shared by every profile and
          * manager in the process. Forked profiles hold the same token, and Trakt rotates it on
@@ -74,6 +79,15 @@ class TraktAuthManager @Inject constructor(
 
     /** Test hook: plain prefs standing in for the encrypted file. */
     @Volatile internal var prefsOverride: SharedPreferences? = null
+
+    /** Test hook: the clock behind the refresh backoff. */
+    internal var nowMs: () -> Long = System::currentTimeMillis
+
+    /**
+     * Refresh token → when it may be spent again after a 429. An expired token makes every
+     * request try a refresh, so without this the refusals keep the rate limit from ever lifting.
+     */
+    private val refreshBlockedUntilMs = java.util.concurrent.ConcurrentHashMap<String, Long>()
 
     private val prefs: SharedPreferences? get() = prefsOverride ?: encryptedPrefs
 
@@ -458,6 +472,7 @@ class TraktAuthManager @Inject constructor(
     suspend fun refreshAccessToken(): String? {
         val profileId = activeProfileId() ?: return null
         val refreshToken = getRefreshToken(profileId) ?: return null
+        if (nowMs() < (refreshBlockedUntilMs[refreshToken] ?: 0L)) return null
         val mine = CompletableDeferred<String?>()
         val running = inFlightRefreshes.putIfAbsent(refreshToken, mine)
         // Another profile (or request) is already spending this refresh token: wait for its
@@ -511,6 +526,12 @@ class TraktAuthManager @Inject constructor(
                 body.accessToken
             } else {
                 Log.w(TAG, "Token refresh failed: ${response.code()}")
+                if (response.code() == 429) {
+                    val waitSec = response.headers()["Retry-After"]?.trim()?.toLongOrNull()
+                        ?.coerceIn(MIN_REFRESH_BACKOFF_SEC, MAX_REFRESH_BACKOFF_SEC)
+                        ?: DEFAULT_REFRESH_BACKOFF_SEC
+                    refreshBlockedUntilMs[refreshToken] = nowMs() + waitSec * 1000L
+                }
                 // Trakt answers an invalid/revoked refresh token with 400 invalid_grant.
                 val invalidGrant = response.code() == 400 &&
                     runCatching { response.errorBody()?.string() }.getOrNull()
