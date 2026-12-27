@@ -129,6 +129,22 @@ androidComponents {
     }
 }
 
+// Robolectric's Android jars, resolved by Gradle (cached, retried) instead of downloaded from
+// Maven Central while the tests run, where a 429 fails the release. One configuration per SDK:
+// a shared one would keep only the newest version. Add a line here for any new @Config(sdk).
+val robolectricJars = mapOf(
+    34 to "14-robolectric-10818077-i7",
+    36 to "16-robolectric-13921718-i7"
+).map { (sdk, version) ->
+    configurations.create("robolectricSdk$sdk") { isTransitive = false }.also {
+        dependencies.add(it.name, "org.robolectric:android-all-instrumented:$version")
+    }
+}
+val syncRobolectricJars = tasks.register<Sync>("syncRobolectricJars") {
+    from(robolectricJars)
+    into(layout.buildDirectory.dir("robolectric-jars"))
+}
+
 android {
     namespace = "com.hereliesaz.illumera"
     compileSdk = 37
@@ -227,6 +243,12 @@ android {
         unitTests.isIncludeAndroidResources = true
         unitTests.isReturnDefaultValues = true
         unitTests.all {
+            it.dependsOn(syncRobolectricJars)
+            it.systemProperty("robolectric.offline", "true")
+            it.systemProperty(
+                "robolectric.dependency.dir",
+                layout.buildDirectory.dir("robolectric-jars").get().asFile.absolutePath
+            )
             // Full traces in the CI log: an UncaughtExceptionsBeforeTest names the test that
             // received a leaked exception; only its suppressed cause names the leak.
             it.testLogging.exceptionFormat = org.gradle.api.tasks.testing.logging.TestExceptionFormat.FULL
