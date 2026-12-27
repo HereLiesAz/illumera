@@ -1,0 +1,24 @@
+{
+  "repository": "HereLiesAz/illumera",
+  "repository_id": "1345505866",
+  "workflow_path": ".github/workflows/android-play-release.yml",
+  "execution_repository": "HereLiesAz/workflows",
+  "run_id": "52078412359",
+  "attempt": "1",
+  "created_at": "2026-12-27T08:00:15Z",
+  "conclusion": "success",
+  "target_sha": "b1c39ddf1b3659f86a6f6cd162b153229cc411c9",
+  "target_ref": "main",
+  "event": "workflow_dispatch",
+  "archive": {
+    "status": "complete",
+    "bytes": 514476,
+    "parts": [
+      {
+        "name": "logs.zip",
+        "bytes": 514476,
+        "sha": "381bd1ac0508d8211d39fcfaa063106895a46809"
+      }
+    ]
+  }
+}
