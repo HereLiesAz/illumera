@@ -49,7 +49,6 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.compose.ui.viewinterop.AndroidView
-import androidx.media3.common.MediaItem as PlayerMediaItem
 import androidx.media3.common.Player
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.ui.PlayerView
@@ -2186,7 +2185,7 @@ internal fun TrailerPreview(
         val created = videoUrl?.let { url ->
             val readied = item?.let { preloader?.take(trailerKey(it)) }
             (readied ?: newPreviewPlayer(context).apply {
-                setMediaItem(PlayerMediaItem.fromUri(url))
+                setPreviewSource(url)
                 prepare()
             }).apply {
                 volume = if (latestSoundEnabled) TRAILER_VOLUME else 0f

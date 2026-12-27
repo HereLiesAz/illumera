@@ -290,7 +290,7 @@ class HomeViewModel @Inject constructor(
             is WebPreviewSource.Direct -> source.url
             is WebPreviewSource.YouTube -> kotlinx.coroutines.withTimeoutOrNull(15_000L) {
                 youtubeExtractor.extractPlaybackSource(source.reference, preferCompatiblePreview = true)
-            }?.videoUrl
+            }?.also { PreviewAudioTracks.remember(it.videoUrl, it.audioUrl) }?.videoUrl
             null -> null
         } ?: return null
         webVideoKeys += key
@@ -413,6 +413,7 @@ class HomeViewModel @Inject constructor(
                             )
                         }
                         if (source != null) {
+                            PreviewAudioTracks.remember(source.videoUrl, source.audioUrl)
                             if (trailerUrlCache.size > 128) trailerUrlCache.clear()
                             trailerUrlCache[trailerKey] = CachedTrailer(
                                 source.videoUrl, System.currentTimeMillis()

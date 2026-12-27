@@ -6,6 +6,7 @@ import androidx.media3.common.MediaItem
 import androidx.media3.common.Player
 import androidx.media3.exoplayer.ExoPlayer
 import com.hereliesaz.illumera.data.model.stremio.MetaItem
+import com.hereliesaz.illumera.data.trailer.YoutubeChunkedDataSourceFactory
 
 /**
  * A player for a muted, looping-free preview. ExoPlayer's defaults buffer up to 50 seconds (tens
@@ -22,7 +23,46 @@ internal fun newPreviewPlayer(context: Context): ExoPlayer =
                 .setPrioritizeTimeOverSizeThresholds(false)
                 .build()
         )
+        // YouTube refuses or throttles unbounded requests for its separate streams.
+        .setMediaSourceFactory(previewSourceFactory())
         .build()
+
+@androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
+private fun previewSourceFactory() =
+    androidx.media3.exoplayer.source.DefaultMediaSourceFactory(YoutubeChunkedDataSourceFactory())
+
+/**
+ * The audio stream that goes with a preview's video-only URL. Previews are cached and passed
+ * around as that one URL, so the pairing is looked up when a player is loaded.
+ */
+internal object PreviewAudioTracks {
+    private val tracks = java.util.concurrent.ConcurrentHashMap<String, String>()
+
+    fun remember(videoUrl: String, audioUrl: String?) {
+        if (audioUrl.isNullOrBlank()) return
+        if (tracks.size > 128) tracks.clear()
+        tracks[videoUrl] = audioUrl
+    }
+
+    fun audioFor(videoUrl: String): String? = tracks[videoUrl]
+}
+
+/** Loads a preview, merging its separate audio stream when it has one. */
+@androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
+internal fun ExoPlayer.setPreviewSource(url: String) {
+    val audioUrl = PreviewAudioTracks.audioFor(url)
+    if (audioUrl == null) {
+        setMediaItem(MediaItem.fromUri(url))
+        return
+    }
+    val factory = previewSourceFactory()
+    setMediaSource(
+        androidx.media3.exoplayer.source.MergingMediaSource(
+            factory.createMediaSource(MediaItem.fromUri(url)),
+            factory.createMediaSource(MediaItem.fromUri(audioUrl))
+        )
+    )
+}
 
 internal const val PREVIEW_BUFFER_BYTES = 12 * 1024 * 1024
 
@@ -54,7 +94,7 @@ internal class TrailerPreloader(private val context: Context) {
         player = newPreviewPlayer(context).apply {
             volume = 0f
             repeatMode = Player.REPEAT_MODE_OFF
-            setMediaItem(MediaItem.fromUri(resolved))
+            setPreviewSource(resolved)
             playWhenReady = false
             prepare()
         }
