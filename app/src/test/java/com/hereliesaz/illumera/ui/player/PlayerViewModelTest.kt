@@ -210,4 +210,25 @@ class PlayerViewModelTest {
         coVerify { wutch.onPlayback("tt1", 2_000L, finished = false) }
         coVerify { wutch.onPlayback("tt1", 4_000L, any()) }
     }
+
+    @Test
+    fun aPlaceholderClipNeverAutoplaysTheNextEpisode() = runTest(dispatcher) {
+        val viewModel = PlayerViewModel(
+            dao = dao,
+            traktScrobbleManager = mockk<TraktScrobbleManager>(relaxed = true),
+            wutchManager = mockk<WutchManager>(relaxed = true),
+            stremioLibrarySyncManager = mockk<StremioLibrarySyncManager>(relaxed = true),
+            profileConfigurationManager = profileManager,
+            addonEvents = mockk<AddonEventDispatcher>(relaxed = true),
+            playerInfoPreference = mockk<PlayerInfoPreference>(relaxed = true)
+        )
+
+        assertFalse(viewModel.mayAutoplayNext(true, "series", 30_000L))
+        assertFalse(viewModel.mayAutoplayNext(true, "series", 5_000L))
+        assertFalse(viewModel.mayAutoplayNext(true, "series", 120_000L))
+        assertTrue(viewModel.mayAutoplayNext(true, "series", 22L * 60_000L))
+        // An unknown length is not evidence of a placeholder.
+        assertTrue(viewModel.mayAutoplayNext(true, "series", 0L))
+        assertFalse(viewModel.mayAutoplayNext(false, "series", 22L * 60_000L))
+    }
 }

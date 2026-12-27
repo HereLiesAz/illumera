@@ -548,7 +548,9 @@ fun PlayerScreen(
             playerInfo = playerInfo,
             infoPanelEnabled = infoPanelEnabled,
             onInfoPanelEnabledChange = viewModel::setInfoPanelEnabled,
-            autoplayEnabled = playbackSettings.autoplayNextEpisode,
+            autoplayEnabled = viewModel.mayAutoplayNext(
+                playbackSettings.autoplayNextEpisode, mediaType, uiState.durationMs
+            ),
             autoplayThresholdMode = playbackSettings.autoplayThresholdMode,
             autoplayThresholdPercent = playbackSettings.autoplayThresholdPercent,
             autoplayThresholdSeconds = playbackSettings.autoplayThresholdSeconds,

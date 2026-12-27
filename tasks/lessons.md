@@ -23,3 +23,4 @@
 - `UncaughtExceptionsBeforeTest` blames the wrong test: the failure is an exception leaked by an earlier one. Read the suppressed cause in the CI log before touching the named test.
 - When a sync rule tightens (e.g. Trakt's `recommendations` hides must never read as empty on a 4xx), run the full unit suite and update the tests that encoded the old rule in the same PR.
 - `ProfileConfigurationManager.withActiveProfileRuntime` is a non-reentrant mutex that playback start also waits on. Before adding a lock inside a function, grep its callers for ones that already hold it; a nested call freezes Play until the app is killed.
+- A video ending is not an episode ending. Debrid placeholder and dead-link clips (about 30 s or 120 s) reach `STATE_ENDED`; every automatic next-episode path must first pass `classifyDuration`, whether or not source auto-fallback is on.
