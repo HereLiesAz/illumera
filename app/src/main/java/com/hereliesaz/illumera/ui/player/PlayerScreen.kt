@@ -29,6 +29,7 @@ import com.hereliesaz.illumera.ui.player.base.PlaybackSettings
 import com.hereliesaz.illumera.ui.player.base.ExoPlayerBackend
 import com.hereliesaz.illumera.ui.player.base.PlayerBackendFactory
 import com.hereliesaz.illumera.ui.player.base.PlayerBackendType
+import com.hereliesaz.illumera.ui.player.base.holdsPreviousVideo
 import com.hereliesaz.illumera.ui.player.base.PlayerInfo
 import com.hereliesaz.illumera.ui.player.base.PlayerLoadRequest
 import com.hereliesaz.illumera.ui.player.base.PlayerSourceOption
@@ -213,6 +214,7 @@ fun PlayerScreen(
     // Stop previous episode when switching to a new one
     // The episode the autoplay hand-off already scrobbled and saved as finished: its stop must
     // not be written a second time when the episode id changes.
+    val latestVideoUrl by androidx.compose.runtime.rememberUpdatedState(videoUrl)
     var handOffFinalizedId by remember { mutableStateOf<String?>(null) }
     LaunchedEffect(movieId) {
         if (lastScrobbleId != movieId && lastScrobbleDurationMs > 0L && handOffFinalizedId != lastScrobbleId) {
@@ -415,7 +417,9 @@ fun PlayerScreen(
     // next one opens, so a rewatch's end never leaves it half-done or un-scrobbled. A manual skip
     // from the middle of an episode keeps its real position.
     val handOffToNextEpisode: ((String?) -> Unit)? = onAutoplayNextEpisode?.let { handler ->
-        { currentSourceUrl: String? ->
+        handOff@{ currentSourceUrl: String? ->
+            // Its end, position and length would be credited to the episode now selected.
+            if (holdsPreviousVideo(loadedUrl, latestVideoUrl)) return@handOff
             val live = playbackController.uiState.value
             val duration = live.durationMs.takeIf { it > 0L }
             if (duration != null && live.errorMessage.isNullOrBlank() && handOffFinalizedId != movieId &&

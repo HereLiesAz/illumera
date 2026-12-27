@@ -1,5 +1,7 @@
 package com.hereliesaz.illumera.ui.player.base
 
+import com.hereliesaz.illumera.ui.player.resumePositionFor
+
 /** How long a hand-off may show no sign of life (loading or a source list) before it counts as failed. */
 internal const val AUTOPLAY_HAND_OFF_TIMEOUT_MS = 8_000L
 
@@ -57,11 +59,34 @@ internal class PositionProgressTracker {
 }
 
 /** A hand-off mark clears only after the player has left the end of the current media. */
-internal fun endConsumedShouldReset(isEnded: Boolean, positionMs: Long, durationMs: Long): Boolean =
-    !isEnded && !isWithinEndWindow(positionMs, durationMs)
+internal fun endConsumedShouldReset(
+    isEnded: Boolean,
+    positionMs: Long,
+    durationMs: Long,
+    handOffPending: Boolean = false
+): Boolean =
+    // While the next episode is being found, the old one plays on, far from its end. Re-arming
+    // then let its ENDED fire a second hand-off that skipped the episode just opened.
+    !handOffPending && !isEnded && !isWithinEndWindow(positionMs, durationMs)
+
+/**
+ * The player still holds the previous video: the session has moved on but the new one is not
+ * loaded yet. Nothing the player reports then may hand off again.
+ */
+internal fun holdsPreviousVideo(loadedUrl: String?, videoUrl: String): Boolean =
+    loadedUrl != null && loadedUrl != videoUrl
 
 internal fun mayStartAutoplayCountdown(isReady: Boolean, hasRenderedFirstFrame: Boolean): Boolean =
     isReady && hasRenderedFirstFrame
 
 internal fun isCurrentPlaybackLoad(startupPreparedToken: Long?, loadToken: Long): Boolean =
     startupPreparedToken == loadToken
+
+/**
+ * Where to seek once the file is ready. A saved resume point is checked against the file's real
+ * length: it may have been estimated from a percentage and a listed runtime (Trakt), or saved from
+ * a longer cut, and seeking to the end plays seconds, ends, and autoplay skips the episode.
+ * A position carried across a source switch is where the viewer is, and is kept.
+ */
+internal fun startPositionOnReady(pendingMs: Long, savedResumeMs: Long, durationMs: Long): Long =
+    if (pendingMs == savedResumeMs) resumePositionFor(pendingMs, durationMs) else pendingMs

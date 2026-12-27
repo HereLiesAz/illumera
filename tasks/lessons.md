@@ -24,3 +24,5 @@
 - When a sync rule tightens (e.g. Trakt's `recommendations` hides must never read as empty on a 4xx), run the full unit suite and update the tests that encoded the old rule in the same PR.
 - `ProfileConfigurationManager.withActiveProfileRuntime` is a non-reentrant mutex that playback start also waits on. Before adding a lock inside a function, grep its callers for ones that already hold it; a nested call freezes Play until the app is killed.
 - A video ending is not an episode ending. Debrid placeholder and dead-link clips (about 30 s or 120 s) reach `STATE_ENDED`; every automatic next-episode path must first pass `classifyDuration`, whether or not source auto-fallback is on.
+- A saved resume position is only an estimate (Trakt gives a percentage of a listed runtime). Judge it against the loaded file's real duration before seeking, not only against the stored one.
+- Between the session selecting a new episode and the player loading it, player state still describes the old one. Autoplay must neither re-arm while a hand-off is pending nor hand off from a player holding the previous URL.
