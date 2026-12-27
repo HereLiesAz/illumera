@@ -11,7 +11,6 @@ A grey unknown badge means no recorded outcome. No logs are stored in this READM
 
 | Workflow | Execution | Outcome |
 | --- | --- | --- |
-| illumera Android GitHub Release | Central | [![Latest outcome](https://workflows.hereliesaz.workers.dev/outcome/1345505866?workflow=.github%2Fworkflows%2Fandroid-github-release.yml)](https://workflows.hereliesaz.workers.dev/outcome/1345505866?workflow=.github%2Fworkflows%2Fandroid-github-release.yml&view=run) |
 | illumera Android Play Release | Central | [![Latest outcome](https://workflows.hereliesaz.workers.dev/outcome/1345505866?workflow=.github%2Fworkflows%2Fandroid-play-release.yml)](https://workflows.hereliesaz.workers.dev/outcome/1345505866?workflow=.github%2Fworkflows%2Fandroid-play-release.yml&view=run) |
 | Desktop and TV Release | Central | [![Latest outcome](https://workflows.hereliesaz.workers.dev/outcome/1345505866?workflow=.github%2Fworkflows%2Fdesktop-release.yml)](https://workflows.hereliesaz.workers.dev/outcome/1345505866?workflow=.github%2Fworkflows%2Fdesktop-release.yml&view=run) |
 | Deploy Originals Addon | Central | [![Latest outcome](https://workflows.hereliesaz.workers.dev/outcome/1345505866?workflow=.github%2Fworkflows%2Foriginals-deploy.yml)](https://workflows.hereliesaz.workers.dev/outcome/1345505866?workflow=.github%2Fworkflows%2Foriginals-deploy.yml&view=run) |
