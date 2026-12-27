@@ -379,8 +379,10 @@ fun BasePlayerScaffold(
     // but the finished episode's end state can outlive that: without this the ENDED / stall
     // effects fired again and skipped the episode that had just started.
     var endConsumed by remember(playbackController) { mutableStateOf(false) }
-    LaunchedEffect(uiState.isEnded, uiState.positionMs, uiState.durationMs) {
-        if (endConsumedShouldReset(uiState.isEnded, uiState.positionMs, uiState.durationMs)) endConsumed = false
+    LaunchedEffect(uiState.isEnded, uiState.positionMs, uiState.durationMs, autoplayFired) {
+        if (endConsumedShouldReset(uiState.isEnded, uiState.positionMs, uiState.durationMs, autoplayFired)) {
+            endConsumed = false
+        }
     }
     LaunchedEffect(isEpisodeSwitchLoading, episodeSwitchSources != null) {
         if (isEpisodeSwitchLoading || episodeSwitchSources != null) {
