@@ -121,4 +121,25 @@ class TraktAuthManagerRefreshTest {
         assertEquals("A2", manager.refreshAccessToken()) // normal refresh with R1
         coVerify(exactly = 1) { api.refreshToken(match { it["refresh_token"] == "R1" }) }
     }
+
+    @Test
+    fun aRateLimitedRefreshIsNotRetriedUntilTraktsWaitHasPassed() = runTest {
+        var now = 0L
+        manager.nowMs = { now }
+        val limited = okhttp3.Response.Builder()
+            .request(okhttp3.Request.Builder().url("http://localhost/").build())
+            .protocol(okhttp3.Protocol.HTTP_1_1).code(429).message("Too Many Requests")
+            .header("Retry-After", "120").build()
+        coEvery { api.refreshToken(any()) } returns
+            Response.error("".toResponseBody("application/json".toMediaType()), limited)
+
+        assertNull(manager.refreshAccessToken())
+        now = 119_000L
+        assertNull(manager.refreshAccessToken())
+        coVerify(exactly = 1) { api.refreshToken(any()) }
+
+        now = 120_000L
+        coEvery { api.refreshToken(any()) } returns Response.success(token("A1", "R1"))
+        assertEquals("A1", manager.refreshAccessToken())
+    }
 }
