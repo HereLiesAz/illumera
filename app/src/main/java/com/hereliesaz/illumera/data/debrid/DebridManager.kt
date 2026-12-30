@@ -64,6 +64,8 @@ class DebridManager @Inject constructor(
         private const val KEY_USERNAME = "username"
         /** Comma-separated provider ids, primary first. */
         private const val KEY_PROVIDERS = "providers"
+        /** Comma-separated provider ids the viewer switched off. */
+        private const val KEY_DISABLED = "disabled"
         // Progress sampling stays wider than the faster UI/network refresh cadence.
         private const val RATE_SAMPLE_MS = 5_000L
         private const val STALL_BAIL_MS = 60_000L
@@ -117,7 +119,7 @@ class DebridManager @Inject constructor(
     private val _connections = MutableStateFlow<List<DebridConnection>>(emptyList())
     val connections: StateFlow<List<DebridConnection>> = _connections
 
-    /** The primary service: the one Torrentio and other single-key consumers use. */
+    /** The primary service in use: the one Torrentio and other single-key consumers use. */
     private val _connectedProvider = MutableStateFlow<DebridProvider?>(null)
     val connectedProvider: StateFlow<DebridProvider?> = _connectedProvider
 
@@ -192,12 +194,48 @@ class DebridManager @Inject constructor(
     fun refreshConnectionState() {
         val profileId = activeProfileId()
         publish(if (profileId == null) emptyList() else readConnections(profileId))
+        initScope.launch { refreshAccountStatuses() }
     }
+
+    // Per "profileId:provider"; in memory only, so a renewed account recovers on the next check.
+    private val accountStatuses = java.util.concurrent.ConcurrentHashMap<String, DebridAccountStatus>()
+
+    /** Asks every connected service whether its account is still good, and republishes. */
+    suspend fun refreshAccountStatuses() {
+        val profileId = activeProfileId() ?: return
+        coroutineScope {
+            _connections.value.map { connection ->
+                async {
+                    val provider = connection.provider
+                    val key = getApiKey(provider)?.takeIf { it.isNotBlank() } ?: return@async
+                    val status = accountStatus(guarded { serviceFor(provider).validateApiKey(key) })
+                    val slot = "$profileId:${provider.id}"
+                    // A check that could not tell does not overturn what an earlier one established.
+                    if (status != DebridAccountStatus.Unknown) accountStatuses[slot] = status
+                }
+            }.awaitAll()
+        }
+        if (activeProfileId() == profileId) publish(readConnections(profileId))
+    }
+
+    /** Switches [provider] on or off for the active profile without forgetting its key. */
+    fun setEnabled(provider: DebridProvider, enabled: Boolean) {
+        val profileId = activeProfileId() ?: return
+        val p = prefs ?: return
+        val disabled = readDisabled(profileId).let { if (enabled) it - provider else it + provider }
+        p.edit().putString(profileKey(KEY_DISABLED, profileId), disabled.joinToString(",") { it.id }).apply()
+        publish(readConnections(profileId))
+    }
+
+    private fun readDisabled(profileId: Int): Set<DebridProvider> =
+        prefs?.getString(profileKey(KEY_DISABLED, profileId), null).orEmpty()
+            .split(',').mapNotNull { DebridProvider.fromId(it.trim()) }.toSet()
 
     private fun publish(list: List<DebridConnection>) {
         _connections.value = list
-        _connectedProvider.value = list.firstOrNull()?.provider
-        _connectedUsername.value = list.firstOrNull()?.username
+        val primary = list.firstOrNull { it.inUse }
+        _connectedProvider.value = primary?.provider
+        _connectedUsername.value = primary?.username
     }
 
     private fun readProviders(profileId: Int): List<DebridProvider> {
@@ -207,10 +245,17 @@ class DebridManager @Inject constructor(
             .split(',').mapNotNull { DebridProvider.fromId(it.trim()) }.distinct()
     }
 
-    private fun readConnections(profileId: Int): List<DebridConnection> =
-        readProviders(profileId).map { provider ->
-            DebridConnection(provider, prefs?.getString(providerKey(KEY_USERNAME, provider, profileId), null))
+    private fun readConnections(profileId: Int): List<DebridConnection> {
+        val disabled = readDisabled(profileId)
+        return readProviders(profileId).map { provider ->
+            DebridConnection(
+                provider,
+                prefs?.getString(providerKey(KEY_USERNAME, provider, profileId), null),
+                enabled = provider !in disabled,
+                status = accountStatuses["$profileId:${provider.id}"] ?: DebridAccountStatus.Unknown
+            )
         }
+    }
 
     /** Moves a pre-multi-service single connection into the per-provider layout. */
     private fun migrateLegacy(p: SharedPreferences, profileId: Int) {
@@ -261,9 +306,9 @@ class DebridManager @Inject constructor(
         return prefs?.getString(providerKey(KEY_API_KEY, provider, profileId), null)
     }
 
-    /** Every connected service with its key, primary first. */
+    /** Every service in use (on, and its account not known bad) with its key, primary first. */
     fun connectedKeys(): List<Pair<DebridProvider, String>> =
-        _connections.value.mapNotNull { c -> getApiKey(c.provider)?.takeIf { it.isNotBlank() }?.let { c.provider to it } }
+        _connections.value.filter { it.inUse }.mapNotNull { c -> getApiKey(c.provider)?.takeIf { it.isNotBlank() }?.let { c.provider to it } }
 
     suspend fun connect(provider: DebridProvider, apiKey: String): DebridResult<DebridAccountInfo> {
         val profileId = activeProfileId()
@@ -289,6 +334,7 @@ class DebridManager @Inject constructor(
                     true
                 } == true
                 if (!saved) return DebridResult.Failure("Profile no longer exists")
+                accountStatuses["$profileId:${provider.id}"] = accountStatus(result)
                 if (activeProfileId() == profileId) publish(readConnections(profileId))
                 result
             }
@@ -308,7 +354,9 @@ class DebridManager @Inject constructor(
             .putString(profileKey(KEY_PROVIDERS, profileId), remaining.joinToString(",") { it.id })
             .remove(providerKey(KEY_API_KEY, provider, profileId))
             .remove(providerKey(KEY_USERNAME, provider, profileId))
+            .putString(profileKey(KEY_DISABLED, profileId), (readDisabled(profileId) - provider).joinToString(",") { it.id })
             .apply()
+        accountStatuses.remove("$profileId:${provider.id}")
         publish(readConnections(profileId))
     }
 
@@ -341,6 +389,7 @@ class DebridManager @Inject constructor(
             copyString(providerKey(KEY_USERNAME, it, sourceProfileId), providerKey(KEY_USERNAME, it, targetProfileId))
         }
         copyString(profileKey(KEY_PROVIDERS, sourceProfileId), profileKey(KEY_PROVIDERS, targetProfileId))
+        copyString(profileKey(KEY_DISABLED, sourceProfileId), profileKey(KEY_DISABLED, targetProfileId))
         copyString(profileKey(KEY_PROVIDER, sourceProfileId), profileKey(KEY_PROVIDER, targetProfileId))
         copyString(profileKey(KEY_API_KEY, sourceProfileId), profileKey(KEY_API_KEY, targetProfileId))
         copyString(profileKey(KEY_USERNAME, sourceProfileId), profileKey(KEY_USERNAME, targetProfileId))
@@ -355,7 +404,9 @@ class DebridManager @Inject constructor(
             editor.remove(providerKey(KEY_API_KEY, it, profileId))
             editor.remove(providerKey(KEY_USERNAME, it, profileId))
         }
+        accountStatuses.keys.removeAll { it.startsWith("$profileId:") }
         editor.remove(profileKey(KEY_PROVIDERS, profileId))
+            .remove(profileKey(KEY_DISABLED, profileId))
             .remove(profileKey(KEY_PROVIDER, profileId))
             .remove(profileKey(KEY_API_KEY, profileId))
             .remove(profileKey(KEY_USERNAME, profileId))

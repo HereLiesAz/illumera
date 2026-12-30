@@ -71,6 +71,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import com.hereliesaz.illumera.data.auth.StremioConnectionState
+import com.hereliesaz.illumera.data.debrid.DebridAccountStatus
 import com.hereliesaz.illumera.data.model.debrid.DebridConnection
 import com.hereliesaz.illumera.data.model.debrid.DebridProvider
 import com.hereliesaz.illumera.data.trakt.DeviceAuthState
@@ -275,9 +276,9 @@ fun IntegrationsScreen(
             subtitle = when (state.debridConnections.size) {
                 0 -> "Not Connected"
                 1 -> state.debridConnections[0].let { c ->
-                    "${c.provider.displayName}${c.username?.let { " · $it" } ?: ""}"
+                    "${c.provider.displayName}${c.username?.let { " · $it" } ?: ""}${debridStateLabel(c)}"
                 }
-                else -> state.debridConnections.joinToString(" · ") { it.provider.displayName }
+                else -> state.debridConnections.joinToString(" · ") { it.provider.displayName + debridStateLabel(it) }
             },
             isConnected = state.debridConnections.isNotEmpty(),
             onClick = { showDebridDialog = true },
@@ -501,6 +502,8 @@ fun IntegrationsScreen(
             onConnect = { provider, apiKey -> viewModel.connectDebrid(provider, apiKey) },
             onDisconnect = { viewModel.disconnectDebrid(it) },
             onMakePrimary = { viewModel.setPrimaryDebrid(it) },
+            onSetEnabled = { provider, enabled -> viewModel.setDebridEnabled(provider, enabled) },
+            onCheckAccounts = { viewModel.checkDebridAccounts() },
             onDismiss = { showDebridDialog = false },
             deviceFormFactor = deviceFormFactor
         )
@@ -2449,6 +2452,18 @@ private fun WutchDialog(
 // DEBRID DIALOG
 // =============================================================================
 
+/** " · Off", " · Expired" and the like, after a connected service's name. */
+internal fun debridStateLabel(connection: DebridConnection): String = when {
+    !connection.enabled -> " · Off"
+    else -> when (val status = connection.status) {
+        DebridAccountStatus.Expired -> " · Expired, not used"
+        DebridAccountStatus.Rejected -> " · Key rejected, not used"
+        is DebridAccountStatus.Active -> " · Active until " +
+            java.text.DateFormat.getDateInstance().format(java.util.Date(status.untilMs))
+        DebridAccountStatus.Unknown -> ""
+    }
+}
+
 @Composable
 private fun DebridDialog(
     connections: List<DebridConnection>,
@@ -2456,6 +2471,8 @@ private fun DebridDialog(
     onConnect: (DebridProvider, String) -> Unit,
     onDisconnect: (DebridProvider) -> Unit,
     onMakePrimary: (DebridProvider) -> Unit,
+    onSetEnabled: (DebridProvider, Boolean) -> Unit,
+    onCheckAccounts: () -> Unit,
     onDismiss: () -> Unit,
     deviceFormFactor: DeviceFormFactor
 ) {
@@ -2476,6 +2493,7 @@ private fun DebridDialog(
     val remoteTextServer = remember { com.hereliesaz.illumera.remote_input.RemoteTextServerManager() }
 
     LaunchedEffect(Unit) {
+        onCheckAccounts()
         delay(150)
         runCatching { focusRequester.requestFocus() }
     }
@@ -2561,7 +2579,8 @@ private fun DebridDialog(
                             Icon(Icons.Default.Check, contentDescription = null, tint = accentColor, modifier = Modifier.size(20.dp))
                             Spacer(Modifier.width(8.dp))
                             Text(
-                                "${provider.displayName}${connection.username?.let { " ($it)" } ?: ""}${if (index == 0) " · Primary" else ""}",
+                                "${provider.displayName}${connection.username?.let { " ($it)" } ?: ""}${if (index == 0) " · Primary" else ""}" +
+                                    debridStateLabel(connection),
                                 color = MaterialTheme.colorScheme.onBackground,
                                 style = MaterialTheme.typography.bodyLarge
                             )
@@ -2575,14 +2594,19 @@ private fun DebridDialog(
                                 IntegrationButton(
                                     text = "Make primary",
                                     onClick = { onMakePrimary(provider) },
-                                    modifier = Modifier.width(150.dp)
+                                    modifier = Modifier.width(140.dp)
                                 )
                             }
+                            IntegrationButton(
+                                text = if (connection.enabled) "Disable" else "Enable",
+                                onClick = { onSetEnabled(provider, !connection.enabled) },
+                                modifier = Modifier.width(100.dp)
+                            )
                             IntegrationButton(
                                 text = "Disconnect",
                                 onClick = { confirmDisconnect = provider },
                                 isDestructive = true,
-                                modifier = Modifier.width(130.dp)
+                                modifier = Modifier.width(128.dp)
                             )
                         }
                         Spacer(Modifier.height(16.dp))

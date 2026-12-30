@@ -62,11 +62,46 @@ class StreamSortingService private constructor(
 
     /** Capture original source and connection features before resolving the playback URL. */
     internal fun startupFeatures(stream: Stream): Set<String> =
-        StartupRanking.features(stream, StreamParser.parse(stream), environment())
+        // Nothing is learned from a source that does not fit; empty features are never recorded.
+        if (displayKeys[stream]?.fits == false) emptySet()
+        else StartupRanking.features(stream, StreamParser.parse(stream), environment())
 
     /** Only terminal attempts train the shared device-local model. */
     internal fun recordStartup(features: Set<String>, elapsedMs: Long, success: Boolean) =
         startupRanking.observe(features, elapsedMs, success)
+
+    // What [displayOrder] needs per ranked stream, kept so lists never re-parse on the main thread.
+    private class DisplayKey(
+        val tier: Int,
+        val language: Int,
+        /** Passes every filter and the minimum seeds: the only sources startup learning sees. */
+        val fits: Boolean,
+        val info: ParsedStreamInfo,
+        val sortKeys: List<String>
+    )
+    private val displayKeys = java.util.Collections.synchronizedMap(java.util.WeakHashMap<Stream, DisplayKey>())
+
+    /** Forgets the display ranking; call when sorting is off so lists keep the addons' order. */
+    fun clearDisplayOrder() = displayKeys.clear()
+
+    /**
+     * The order a source list is shown in: filter and language tiers, then the viewer's "Sort By"
+     * and "Then By". Size target, minimum seeds, addon order and learned startup speed only choose
+     * which source gets played ([sortAndFilter]); here they merely settle exact ties, because the
+     * sort is stable. Streams never ranked keep their place at the end.
+     */
+    fun displayOrder(streams: List<Stream>): List<Stream> {
+        val keys = streams.map { it to displayKeys[it] }
+        val sortKeys = keys.firstNotNullOfOrNull { it.second }?.sortKeys ?: return streams
+        val info = keys.mapNotNull { (stream, key) -> key?.let { stream to it.info } }.toMap()
+        var comparator = compareBy<Pair<Stream, DisplayKey?>> { it.second?.tier ?: Int.MAX_VALUE }
+            .thenBy { it.second?.language ?: Int.MAX_VALUE }
+        sortKeys.forEach { sortKey ->
+            val bySortKey = sortComparatorFor(sortKey, info)
+            comparator = comparator.then { a, b -> bySortKey.compare(a.first, b.first) }
+        }
+        return keys.sortedWith(comparator).map { it.first }
+    }
 
     /** Without recent evidence, keep the established source preference order. */
     fun hasStartupHistory(): Boolean = startupRanking.predictor() != null
@@ -114,18 +149,28 @@ class StreamSortingService private constructor(
         // but never the viewer's filter and language preference tiers.
         val predict = startupRanking.predictor()
         val network = if (predict != null) environment() else emptySet()
-        val startupCosts = if (predict == null) emptyMap() else streams.associateWith {
+        val startupCosts = if (predict == null) emptyMap() else streams.filter { fits.getValue(it) }.associateWith {
             predict(StartupRanking.features(it, parsed.getValue(it), network))
+        }
+        val language = languagePreferenceRank(profile)
+        val sortKeys = orderedSortKeys(sortBy, profile?.sourceSortSecondary)
+        val fits = streams.associateWith { stream ->
+            val seeds = parsed.getValue(stream).seeds
+            misses[stream] == 0 && (minimumSeeds <= 0 || seeds == null || seeds >= minimumSeeds)
+        }
+        streams.forEach {
+            displayKeys[it] = DisplayKey(misses[it] ?: 0, language(it), fits.getValue(it), parsed.getValue(it), sortKeys)
         }
         return streams
             .sortedWith(
                 compareBy<Stream> { misses[it] ?: 0 }
-                    .then(languagePreferenceComparator(profile))
+                    .thenBy { language(it) }
+                    // With learning in play, sources that fit go ahead of those it may not see.
+                    .thenBy { predict != null && !fits.getValue(it) }
                     .thenBy { startupCosts[it] ?: 0.0 }
                     .then(buildComparator(
                     addonSortOrders = addonSortOrders,
-                    sortBy = sortBy,
-                    secondarySortBy = profile?.sourceSortSecondary,
+                    orderedKeys = sortKeys,
                     preferredSizeBytes = preferredSizeBytes,
                     minimumSeeds = minimumSeeds,
                     parsed = parsed
@@ -139,12 +184,12 @@ class StreamSortingService private constructor(
      * those, the primary then secondary subtitle language. Undeclared sources keep their
      * place after them, ordered by the rest of the ranking.
      */
-    private fun languagePreferenceComparator(profile: ProfileEntity?): Comparator<Stream> {
+    private fun languagePreferenceRank(profile: ProfileEntity?): (Stream) -> Int {
         val audio = preferredLanguages(profile?.preferredAudioLanguage, profile?.preferredAudioLanguageSecondary)
         val subtitles = preferredLanguages(profile?.preferredSubtitleLanguage, profile?.preferredSubtitleLanguageSecondary)
-        if (audio.isEmpty() && subtitles.isEmpty()) return Comparator { _, _ -> 0 }
+        if (audio.isEmpty() && subtitles.isEmpty()) return { 0 }
         val ranks = java.util.IdentityHashMap<Stream, Int>()
-        return compareBy { stream ->
+        return { stream ->
             ranks.getOrPut(stream) {
                 // Declared preferred language first, then sources that don't say (unknown), and
                 // last the ones that declare a different language: a known mismatch must not be
@@ -374,8 +419,7 @@ class StreamSortingService private constructor(
 
     private fun buildComparator(
         addonSortOrders: Map<String, Int>,
-        sortBy: String,
-        secondarySortBy: String?,
+        orderedKeys: List<String>,
         preferredSizeBytes: Long,
         minimumSeeds: Int,
         parsed: Map<Stream, ParsedStreamInfo>
@@ -405,23 +449,19 @@ class StreamSortingService private constructor(
 
         comparator = comparator.thenBy { addonSortOrders[it.addonTransportUrl] ?: Int.MAX_VALUE }
 
-        val primary = normalizeSortKey(sortBy)
-        val secondary = normalizeSortKey(secondarySortBy)
-            .takeIf { it != primary }
-            ?: legacySecondaryFor(primary)
-
-        val orderedKeys = buildList {
-            add(primary)
-            if (secondary != primary) add(secondary)
-            SORT_KEYS.forEach { key ->
-                if (key !in this) add(key)
-            }
-        }
-
         orderedKeys.forEach { key ->
             comparator = comparator.then(sortComparatorFor(key, parsed))
         }
         return comparator
+    }
+
+    /** "Sort By", "Then By", then whatever is left. */
+    private fun orderedSortKeys(sortBy: String, secondarySortBy: String?): List<String> {
+        val primary = normalizeSortKey(sortBy)
+        val secondary = normalizeSortKey(secondarySortBy)
+            .takeIf { it != primary }
+            ?: legacySecondaryFor(primary)
+        return (listOf(primary, secondary) + SORT_KEYS).distinct()
     }
 
     private fun normalizeSortKey(sort: String?): String =

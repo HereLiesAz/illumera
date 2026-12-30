@@ -134,14 +134,19 @@ The stream list shows `description`, falling back to `title` and then `name`, wi
 
 ## How streams are ranked
 
-Stremio keeps each addon's own order. illumera re-sorts every stream from every addon, in this order:
+Stremio keeps each addon's own order. illumera ranks every stream from every addon twice. On every ranking, streams failing a filter (quality, excluded phrase or format, max size, forced language, seedless) go last, then preferred languages apply. Nothing is removed.
 
-1. **Availability:** streams falling below the user's minimum-seeders threshold (default 5) rank lower, proportional to the shortfall. Unknown seeder counts are neutral, not automatically penalized.
-2. **Target-size band:** size proximity to the user's movie/episode target (3000 MB and 750 MB by default) is grouped into quarter-target bands, not ordered by exact byte distance. Streams without readable size rank after known-size streams when a target is configured.
-3. **Addon order:** the configured preference breaks ties before quality.
-4. **Quality, then size, then seeders:** user sort priorities and remaining tie-breakers apply within equally ranked availability/size bands.
+**The list you see** (Android) then follows **Sort By**, then **Then By**, then the remaining keys.
 
-This order is shared across Android, web and Roku. Reporting accurate size and seed counts improves ranking without letting tiny size differences outrank a source that can actually play.
+**The source that gets played** (autoplay and fallback) instead uses:
+
+1. **Learned startup speed**, fed only by and applied only to streams that pass the filters and the minimum-seeders threshold.
+2. **Availability:** streams below the minimum seeders (default 5) rank lower, proportional to the shortfall. Unknown seeder counts are neutral.
+3. **Target-size band:** proximity to the movie/episode target (3000 MB and 750 MB by default) in quarter-target bands. Streams without a readable size rank after known-size streams.
+4. **Addon order.**
+5. Sort By, Then By, remaining keys.
+
+Web and Roku still show one list in the order of steps 2–5.
 
 ## Behavior hints
 

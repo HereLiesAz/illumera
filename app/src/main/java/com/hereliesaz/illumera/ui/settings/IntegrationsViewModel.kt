@@ -668,6 +668,14 @@ class IntegrationsViewModel @Inject constructor(
         debridManager.disconnect(provider)
     }
 
+    fun setDebridEnabled(provider: DebridProvider, enabled: Boolean) {
+        debridManager.setEnabled(provider, enabled)
+    }
+
+    fun checkDebridAccounts() {
+        viewModelScope.launch { debridManager.refreshAccountStatuses() }
+    }
+
     fun setPrimaryDebrid(provider: DebridProvider) {
         debridManager.setPrimary(provider)
     }

@@ -1466,6 +1466,7 @@ class MainActivity : ComponentActivity(), com.hereliesaz.illumera.ui.browser.InA
                                 } else null,
                                 episodeSwitchSources = session.pendingEpisodeSwitch?.let { pending ->
                                     pending.streams
+                                        ?.let(session::displayOrder)
                                         ?.mapNotNull(::buildPlayerSourceOption)
                                         ?.distinctBy { it.id }
                                 },

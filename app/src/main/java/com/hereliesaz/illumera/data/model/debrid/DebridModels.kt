@@ -1,5 +1,7 @@
 package com.hereliesaz.illumera.data.model.debrid
 
+import com.hereliesaz.illumera.data.debrid.DebridAccountStatus
+
 /**
  * Every debrid service illumera knows how to talk to. Each has its own REST API
  * and auth scheme — see the matching class under data/debrid/providers/.
@@ -67,8 +69,14 @@ data class DebridSourceEntry(val infoHash: String, val label: String)
 /** A service connected to the active profile, with the account name it reported. */
 data class DebridConnection(
     val provider: DebridProvider,
-    val username: String?
-)
+    val username: String?,
+    /** Switched off by the viewer: the key is kept but nothing is routed through it. */
+    val enabled: Boolean = true,
+    val status: DebridAccountStatus = DebridAccountStatus.Unknown
+) {
+    /** Whether anything is sent to this service. */
+    val inUse: Boolean get() = enabled && status.usable
+}
 
 /** Minimal account info used to confirm a key is valid and show who's connected. */
 data class DebridAccountInfo(
