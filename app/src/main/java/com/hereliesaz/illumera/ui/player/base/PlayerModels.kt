@@ -21,7 +21,9 @@ data class PlayerSourceOption(
     val requestHeaders: Map<String, String> = emptyMap(),
     // Preserve the exact addon payload. Player/UI projections must not become a lossy
     // replacement for protocol fields such as infoHash, sources, subtitles or behaviorHints.
-    val addonStream: Stream? = null
+    val addonStream: Stream? = null,
+    // Position in the shown source list (the viewer's "Sort By"), apart from fallback order.
+    val displayRank: Int = 0
 )
 
 @Immutable

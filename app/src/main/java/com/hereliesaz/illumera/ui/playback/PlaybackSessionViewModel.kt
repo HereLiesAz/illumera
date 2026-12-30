@@ -622,7 +622,7 @@ class PlaybackSessionViewModel @Inject constructor(
         currentStream = stream.copy(url = url)
         if (candidates.isNotEmpty()) {
             pendingSourceSelection = PendingSourceSelection(selectedPlaybackId, stream, candidates)
-            selectedPlayerSources = buildSourcePayload(candidates, stream)
+            selectedPlayerSources = buildSourcePayload(candidates, stream, streamSortingService.displayOrder(candidates))
         }
     }
 
@@ -713,7 +713,7 @@ class PlaybackSessionViewModel @Inject constructor(
         currentStream = stream
         val subtitlePayload = buildSubtitlePayload(stream, addonSubtitles)
         val sourcePayloadInput = if (availableStreams.isNotEmpty()) availableStreams else listOf(stream)
-        val sourcePayload = buildSourcePayload(streams = sourcePayloadInput, selectedStream = stream)
+        val sourcePayload = buildSourcePayload(sourcePayloadInput, stream, streamSortingService.displayOrder(sourcePayloadInput))
         pendingSourceSelection = PendingSourceSelection(
             playbackId = playbackId,
             launchedStream = stream,
@@ -1444,7 +1444,7 @@ class PlaybackSessionViewModel @Inject constructor(
             launchedStream = stream,
             candidateStreams = candidates
         )
-        selectedPlayerSources = buildSourcePayload(candidates, stream)
+        selectedPlayerSources = buildSourcePayload(candidates, stream, streamSortingService.displayOrder(candidates))
         val position = candidates.indexOf(stream) + 1
 
         val requestType = stream.addonRequestType
@@ -1568,11 +1568,14 @@ class PlaybackSessionViewModel @Inject constructor(
         )
     }
 
+    /** The order the episode-switch picker shows [streams] in; playback keeps the ranked order. */
+    fun displayOrder(streams: List<Stream>): List<Stream> = streamSortingService.displayOrder(streams)
+
     private suspend fun rankStreams(
         rawStreams: List<Stream>,
         profile: ProfileEntity?
     ): List<Stream> {
-        if (profile?.sourceSortingEnabled != true) return rawStreams
+        if (profile?.sourceSortingEnabled != true) return rawStreams.also { streamSortingService.clearDisplayOrder() }
         // Both autoplay and manually selected episodes can return hundreds of streams.
         // Parse and rank on Default; never compile language regexes on the UI thread.
         return withContext(Dispatchers.Default) {
@@ -1660,7 +1663,7 @@ class PlaybackSessionViewModel @Inject constructor(
         fallbackJob = null
         forgetDebridAttempts()
         val subtitlePayload = buildSubtitlePayload(stream, subtitles)
-        val sourcePayload = buildSourcePayload(candidates, stream)
+        val sourcePayload = buildSourcePayload(candidates, stream, streamSortingService.displayOrder(candidates))
         pendingSourceSelection = PendingSourceSelection(
             playbackId = playbackId,
             launchedStream = stream,

@@ -1881,7 +1881,7 @@ fun SourcePreferencesSettings(
                 color = MaterialTheme.colorScheme.onBackground
             )
             Text(
-                "Learned startup speed ranks eligible sources first. These preferences break ties and guide initial ranking.",
+                "Orders the source list. Autoplay instead picks the fastest-starting source among those that fit your filters and preferences.",
                 style = MaterialTheme.typography.bodyMedium.copy(fontSize = 12.sp),
                 color = MaterialTheme.colorScheme.onBackground.copy(0.6f),
                 modifier = Modifier.padding(top = 2.dp, bottom = 8.dp)

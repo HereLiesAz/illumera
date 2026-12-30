@@ -103,8 +103,9 @@ fun SearchScreen(
     // Whether focus is on the search field — TV layout only.
     var isFieldFocused by remember { mutableStateOf(false) }
 
-    // The results pane (recent searches or results), entered as a group.
-    val resultsPaneRequester = remember { FocusRequester() }
+    // The first card of the first result row. The results are entered by naming it: the search
+    // field lives in the same pane, so asking the pane for focus while on the field does nothing.
+    val firstResultRequester = remember { FocusRequester() }
 
     // The rail: the top bar on a top-nav profile, the side menu otherwise.
     fun goToRail() {
@@ -115,7 +116,7 @@ fun SearchScreen(
     fun enterContent() {
         val target = if (state.query.isEmpty() && state.recentSearches.isNotEmpty()) {
             recentSearchesEntryRequester
-        } else resultsPaneRequester
+        } else firstResultRequester
         runCatching { target.requestFocus() }
     }
 
@@ -127,7 +128,7 @@ fun SearchScreen(
         // Only the results of the query that was asked for; an older query's are not them.
         if (state.isLoading || state.completedQuery != awaited) return@LaunchedEffect
         awaitedQuery = null
-        if (state.results.isNotEmpty()) runCatching { resultsPaneRequester.requestFocus() }
+        if (state.results.isNotEmpty()) runCatching { firstResultRequester.requestFocus() }
     }
 
     // BACK: Search is a main screen, so Back first unwinds the search itself — leave the results
@@ -189,7 +190,6 @@ fun SearchScreen(
                     .fillMaxHeight()
                     .padding(top = 20.dp + topPadding)
                     .onFocusChanged { isResultsFocused = it.hasFocus }
-                    .focusRequester(resultsPaneRequester)
                     .focusGroup()
             ) {
                 // CONTENT AREA (behind header)
@@ -256,7 +256,7 @@ fun SearchScreen(
                                         } else false
                                     }
                                     val moviePreview = state.movies.take(PREVIEW_COUNT)
-                                    moviePreview.forEach { movie ->
+                                    moviePreview.forEachIndexed { index, movie ->
                                         LumeraCard(
                                             title = movie.name,
                                             posterUrl = movie.poster,
@@ -267,6 +267,7 @@ fun SearchScreen(
                                                 .width(posterWidth)
                                                 .height(posterHeight)
                                                 .then(blockUp)
+                                                .then(if (index == 0) Modifier.focusRequester(firstResultRequester) else Modifier)
                                                 .restorableFocus("poster:${movie.id}", focusMemory)
                                         )
                                     }
@@ -303,7 +304,7 @@ fun SearchScreen(
                                     horizontalArrangement = Arrangement.spacedBy(16.dp)
                                 ) {
                                     val seriesPreview = state.series.take(PREVIEW_COUNT)
-                                    seriesPreview.forEach { series ->
+                                    seriesPreview.forEachIndexed { index, series ->
                                         LumeraCard(
                                             title = series.name,
                                             posterUrl = series.poster,
@@ -312,6 +313,11 @@ fun SearchScreen(
                                             modifier = Modifier
                                                 .width(posterWidth)
                                                 .height(posterHeight)
+                                                .then(
+                                                    if (index == 0 && state.movies.isEmpty()) {
+                                                        Modifier.focusRequester(firstResultRequester)
+                                                    } else Modifier
+                                                )
                                                 .restorableFocus("poster:${series.id}", focusMemory)
                                         )
                                     }
@@ -427,6 +433,11 @@ fun SearchScreen(
                                     keyboardController?.hide()
                                     if (state.query.isBlank()) {
                                         if (state.recentSearches.isNotEmpty()) enterContent()
+                                    } else if (state.completedQuery == state.query && !state.isLoading &&
+                                        state.results.isNotEmpty()
+                                    ) {
+                                        // Already answered: re-running would pull the row out from under focus.
+                                        enterContent()
                                     } else {
                                         awaitedQuery = state.query
                                         viewModel.searchNow()
@@ -450,7 +461,16 @@ fun SearchScreen(
                             }
                         )
                         if (voiceSearch != null) {
-                            IconButton(onClick = voiceSearch) {
+                            IconButton(
+                                onClick = voiceSearch,
+                                // Down from the mic enters the row at its start, not at whatever sits below.
+                                modifier = Modifier.onPreviewKeyEvent { event ->
+                                    if (event.type == KeyEventType.KeyDown && event.key == Key.DirectionDown) {
+                                        enterContent()
+                                        true
+                                    } else false
+                                }
+                            ) {
                                 Icon(
                                     Icons.Default.Mic,
                                     contentDescription = "Voice search",

@@ -3620,7 +3620,7 @@ private fun BoxScope.PlayerSourceSidebar(
     onRefreshDebridStatuses: (suspend () -> Unit)? = null
 ) {
     val sourceStreams = remember(sources) {
-        sources.map(PlayerSourceOption::toSourceUiStream)
+        sources.sortedBy { it.displayRank }.map(PlayerSourceOption::toSourceUiStream)
     }
     // Which sources are being added to, or already in, a debrid service; refreshed while open.
     LaunchedEffect(visible, onRefreshDebridStatuses) {

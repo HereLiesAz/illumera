@@ -428,4 +428,47 @@ class StreamSortingServiceTest {
 
         assertEquals(listOf("english", "unknown", "german"), result.mapNotNull { it.url })
     }
+
+    @Test
+    fun startupLearning_neitherRanksNorRecordsSourcesThatDoNotFit() {
+        val sorter = StreamSortingService()
+        val fit = Stream(title = "Movie 1080p\n👤 50 💾 2 GB", url = "https://a/fit")
+        val unfit = Stream(title = "Movie 1080p\n👤 1 💾 2 GB", url = "https://b/unfit")
+        fun sort() = sorter.sortAndFilter(
+            streams = listOf(unfit, fit),
+            enabledQualities = StreamQuality.entries.toSet(),
+            excludePhrases = emptyList(),
+            addonSortOrders = emptyMap(),
+            minimumSeeds = 5,
+            profile = ProfileEntity(name = "Test")
+        )
+        sorter.recordStartup(sorter.startupFeatures(unfit), 500, true)
+
+        assertEquals(listOf(fit, unfit), sort())
+        assertTrue(sorter.startupFeatures(unfit).isEmpty())
+        assertTrue(sorter.startupFeatures(fit).isNotEmpty())
+    }
+
+    @Test
+    fun displayOrder_followsSortByWhileSelectionKeepsItsOwnOrder() {
+        val streams = listOf(
+            Stream(title = "Movie 1080p\n👤 2400 💾 2.9 GB", url = "near-target"),
+            Stream(title = "Movie 2160p\n👤 1 💾 58 GB", url = "huge")
+        )
+
+        val selection = service.sortAndFilter(
+            streams = streams,
+            enabledQualities = StreamQuality.entries.toSet(),
+            excludePhrases = emptyList(),
+            addonSortOrders = emptyMap(),
+            preferredSizeMb = 3000,
+            minimumSeeds = 5,
+            profile = ProfileEntity(name = "Test")
+        )
+
+        assertEquals(listOf("near-target", "huge"), selection.mapNotNull { it.url })
+        assertEquals(listOf("huge", "near-target"), service.displayOrder(selection).mapNotNull { it.url })
+        service.clearDisplayOrder()
+        assertEquals(selection, service.displayOrder(selection))
+    }
 }

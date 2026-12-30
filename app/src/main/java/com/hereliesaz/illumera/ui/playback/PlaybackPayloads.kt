@@ -178,12 +178,17 @@ internal fun buildPlayerSourceOption(stream: Stream): PlayerSourceOption? {
 
 internal fun buildSourcePayload(
     streams: List<Stream>,
-    selectedStream: Stream
+    selectedStream: Stream,
+    // The order the source list shows; the payload's own order drives playback fallback.
+    displayOrder: List<Stream> = streams
 ): List<PlayerSourceOption> {
     val selectedSourceId = playerSourceId(selectedStream)
+    val ranks = HashMap<String, Int>()
+    displayOrder.forEachIndexed { index, stream -> ranks.putIfAbsent(playerSourceId(stream), index) }
     val options = streams
         .mapNotNull(::buildPlayerSourceOption)
         .distinctBy { it.id }
+        .map { it.copy(displayRank = ranks[it.id] ?: Int.MAX_VALUE) }
     // Rotated, not moved to front: the selected source leads (the player treats the first
     // option as current for a resolved torrent), then the sources ranked after it, then the
     // ones before it. The player's own fallback walks forward from the selection, so it tries

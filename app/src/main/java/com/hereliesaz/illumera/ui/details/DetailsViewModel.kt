@@ -919,7 +919,7 @@ class DetailsViewModel @Inject constructor(
                     excludedFormats, preferredSizeMb, profile?.sourceMinimumSeeds ?: 5, profile
                 )
             }
-        } else rawStreams
+        } else rawStreams.also { streamSortingService.clearDisplayOrder() }
     }
 
     /** Sorts a fresh (or cached) stream result and applies it to state — auto-playing a
@@ -1016,7 +1016,7 @@ class DetailsViewModel @Inject constructor(
             activeSourceSelectionId = sourceSelectionId,
             sourceListDisabled = sourceListDisabled,
             excludedSourceIds = excludedSourceIds,
-            sidebarState = SidebarState.Sources(displayTitle, streams, selectedStreamId = highlightedStreamId)
+            sidebarState = SidebarState.Sources(displayTitle, streamSortingService.displayOrder(streams), selectedStreamId = highlightedStreamId)
         ) }
     }
 
@@ -1032,7 +1032,7 @@ class DetailsViewModel @Inject constructor(
             val open = current.sidebarState as? SidebarState.Sources ?: return@update current
             current.copy(
                 availableStreams = sorted,
-                sidebarState = SidebarState.Sources(displayTitle, sorted, selectedStreamId = open.selectedStreamId)
+                sidebarState = SidebarState.Sources(displayTitle, streamSortingService.displayOrder(sorted), selectedStreamId = open.selectedStreamId)
             )
         }
     }
@@ -1080,7 +1080,7 @@ class DetailsViewModel @Inject constructor(
                         // Preserve whatever was already highlighted/focused rather than
                         // recomputing it, so a silent background refresh never yanks
                         // focus away from where the user currently is in the list.
-                        sidebarState = SidebarState.Sources(displayTitle, streams, selectedStreamId = openSources.selectedStreamId)
+                        sidebarState = SidebarState.Sources(displayTitle, streamSortingService.displayOrder(streams), selectedStreamId = openSources.selectedStreamId)
                     ) }
                 }
             } catch (cancelled: CancellationException) {

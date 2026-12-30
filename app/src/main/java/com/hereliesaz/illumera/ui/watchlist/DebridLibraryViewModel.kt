@@ -40,8 +40,8 @@ class DebridLibraryViewModel @Inject constructor(
 
     /** Connected services, primary first; the library merges all of them. */
     val connectedProviders: StateFlow<List<DebridProvider>> = debridManager.connections
-        .map { list -> list.map { it.provider } }
-        .stateIn(viewModelScope, SharingStarted.Eagerly, debridManager.connections.value.map { it.provider })
+        .map { list -> list.filter { it.inUse }.map { it.provider } }
+        .stateIn(viewModelScope, SharingStarted.Eagerly, debridManager.connections.value.filter { it.inUse }.map { it.provider })
 
     private val _uiState = MutableStateFlow(DebridLibraryUiState())
     val uiState: StateFlow<DebridLibraryUiState> = _uiState
