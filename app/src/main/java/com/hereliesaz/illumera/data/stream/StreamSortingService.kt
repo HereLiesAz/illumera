@@ -149,15 +149,15 @@ class StreamSortingService private constructor(
         // but never the viewer's filter and language preference tiers.
         val predict = startupRanking.predictor()
         val network = if (predict != null) environment() else emptySet()
+        val fits = streams.associateWith { stream ->
+            val seeds = parsed.getValue(stream).seeds
+            misses[stream] == 0 && (minimumSeeds <= 0 || seeds == null || seeds >= minimumSeeds)
+        }
         val startupCosts = if (predict == null) emptyMap() else streams.filter { fits.getValue(it) }.associateWith {
             predict(StartupRanking.features(it, parsed.getValue(it), network))
         }
         val language = languagePreferenceRank(profile)
         val sortKeys = orderedSortKeys(sortBy, profile?.sourceSortSecondary)
-        val fits = streams.associateWith { stream ->
-            val seeds = parsed.getValue(stream).seeds
-            misses[stream] == 0 && (minimumSeeds <= 0 || seeds == null || seeds >= minimumSeeds)
-        }
         streams.forEach {
             displayKeys[it] = DisplayKey(misses[it] ?: 0, language(it), fits.getValue(it), parsed.getValue(it), sortKeys)
         }

@@ -126,6 +126,9 @@ class DebridManager @Inject constructor(
     private val _connectedUsername = MutableStateFlow<String?>(null)
     val connectedUsername: StateFlow<String?> = _connectedUsername
 
+    // Per "profileId:provider"; in memory only, so a renewed account recovers on the next check.
+    private val accountStatuses = java.util.concurrent.ConcurrentHashMap<String, DebridAccountStatus>()
+
     // Reading the keys decrypts them through the Android Keystore, which can stall for seconds.
     // This object is built on whatever thread first asks for it (often main, inside
     // composition), so the first read happens on IO instead (ANR report #379).
@@ -196,9 +199,6 @@ class DebridManager @Inject constructor(
         publish(if (profileId == null) emptyList() else readConnections(profileId))
         initScope.launch { refreshAccountStatuses() }
     }
-
-    // Per "profileId:provider"; in memory only, so a renewed account recovers on the next check.
-    private val accountStatuses = java.util.concurrent.ConcurrentHashMap<String, DebridAccountStatus>()
 
     /** Asks every connected service whether its account is still good, and republishes. */
     suspend fun refreshAccountStatuses() {
