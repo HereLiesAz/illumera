@@ -1,5 +1,7 @@
 package com.hereliesaz.illumera.ui.search
 
+import android.app.Application
+import android.content.pm.PackageManager
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.input.key.Key
@@ -10,6 +12,7 @@ import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.performKeyInput
 import androidx.compose.ui.test.pressKey
 import androidx.compose.ui.test.requestFocus
+import androidx.test.core.app.ApplicationProvider
 import com.hereliesaz.illumera.data.model.stremio.MetaItem
 import io.mockk.every
 import io.mockk.mockk
@@ -18,6 +21,7 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 
 /** Down from the search field must land at the start of the first result row. */
@@ -29,6 +33,9 @@ class SearchScreenFocusTest {
 
     @Test
     fun downFromTheFieldFocusesTheFirstResult() {
+        // The qualifier alone does not make this a TV: without leanback the touch layout runs.
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        shadowOf(app.packageManager).setSystemFeature(PackageManager.FEATURE_LEANBACK, true)
         val movies = (1..3).map { MetaItem(id = "tt$it", type = "movie", name = "Movie $it") }
         val viewModel = mockk<SearchViewModel>(relaxed = true) {
             every { state } returns MutableStateFlow(
