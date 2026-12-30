@@ -184,7 +184,7 @@ internal fun buildSourcePayload(
 ): List<PlayerSourceOption> {
     val selectedSourceId = playerSourceId(selectedStream)
     val ranks = HashMap<String, Int>()
-    displayOrder.forEachIndexed { index, stream -> ranks.putIfAbsent(playerSourceId(stream), index) }
+    displayOrder.forEachIndexed { index, stream -> playerSourceId(stream)?.let { ranks.putIfAbsent(it, index) } }
     val options = streams
         .mapNotNull(::buildPlayerSourceOption)
         .distinctBy { it.id }
