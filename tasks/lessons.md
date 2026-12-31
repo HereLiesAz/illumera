@@ -27,3 +27,5 @@
 - A saved resume position is only an estimate (Trakt gives a percentage of a listed runtime). Judge it against the loaded file's real duration before seeking, not only against the stored one.
 - Between the session selecting a new episode and the player loading it, player state still describes the old one. Autoplay must neither re-arm while a hand-off is pending nor hand off from a player holding the previous URL.
 - A green Play Release run is not a publish: a merge made during the build supersedes it. Confirm the upload step ran (no "not publishing" notice) before saying a version is on Play, and do not merge while a release is building.
+
+- 2026-12-31: Dependabot can be blocked by transitive packages pinned through build tooling. Upgrade the parent toolchain (Wrangler/Miniflare), then use narrowly scoped same-major overrides for patched `ws`; for the prerender parser, verify the consumer's actual API before overriding `node-html-parser` to a compatible major. Regenerate `package-lock.json` with npm on GitHub Actions and verify `npm ci`, tests, and production build in PR CI.

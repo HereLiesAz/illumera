@@ -20,6 +20,13 @@
     "typescript": "^7.0.2",
     "vite": "^8.4.4",
     "vitest": "^5.0.5",
-    "wrangler": "^4.154.0"
+    "wrangler": "^4.177.0"
+  },
+  "engines": {
+    "node": ">=22.19.0"
+  },
+  "overrides": {
+    "node-html-parser": "9.0.25",
+    "ws": "8.23.4"
   }
 }
