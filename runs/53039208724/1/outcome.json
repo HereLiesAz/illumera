@@ -1,0 +1,24 @@
+{
+  "repository": "HereLiesAz/illumera",
+  "repository_id": "1345505866",
+  "workflow_path": ".github/workflows/originals-deploy.yml",
+  "execution_repository": "HereLiesAz/workflows",
+  "run_id": "53039208724",
+  "attempt": "1",
+  "created_at": "2026-12-31T21:13:07Z",
+  "conclusion": "cancelled",
+  "target_sha": "5620f9aae3739c2ed04262798a88c73b6b7a69d3",
+  "target_ref": "main",
+  "event": "workflow_dispatch",
+  "archive": {
+    "status": "complete",
+    "bytes": 22,
+    "parts": [
+      {
+        "name": "logs.zip",
+        "bytes": 22,
+        "sha": "15cb0ecb3e219d1701294bfdf0fe3f5cb5d208e7"
+      }
+    ]
+  }
+}
