@@ -20,4 +20,4 @@ jobs:
   hand-off:
     runs-on: ubuntu-latest
     steps:
-      - run: echo "illumera Android Play Release runs centrally in HereLiesAz/workflows."
+      - run: echo "This workflow runs centrally in HereLiesAz/workflows."
