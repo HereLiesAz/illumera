@@ -1,0 +1,24 @@
+{
+  "repository": "HereLiesAz/illumera",
+  "repository_id": "1345505866",
+  "workflow_path": ".github/workflows/desktop-release.yml",
+  "execution_repository": "HereLiesAz/workflows",
+  "run_id": "53039060154",
+  "attempt": "1",
+  "created_at": "2026-12-31T21:12:01Z",
+  "conclusion": "success",
+  "target_sha": "9e1ee2a90f30af44341cb92cfc2c409799adc357",
+  "target_ref": "main",
+  "event": "workflow_dispatch",
+  "archive": {
+    "status": "complete",
+    "bytes": 304942,
+    "parts": [
+      {
+        "name": "logs.zip",
+        "bytes": 304942,
+        "sha": "7c8a508952915aaf0f99f104488b24b82437e826"
+      }
+    ]
+  }
+}
