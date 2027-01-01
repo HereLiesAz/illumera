@@ -125,7 +125,9 @@ class TorrentStreamController internal constructor(
         launcher.stop()
         AppErrors.e("LumeraTorrent", "$errorContext: $reason")
         progress = TorrentProgress(
-            status = reason, sourceError = true, attemptId = System.nanoTime(), forceFallback = forceFallback
+            // The loading screen shows this: moving on is not an error to read.
+            status = if (forceFallback) "Trying the next source" else reason,
+            sourceError = true, attemptId = System.nanoTime(), forceFallback = forceFallback
         )
         // [forceFallback] moves on by itself: a toast or error screen for a source already
         // being replaced only says "broken" over the one that then plays.

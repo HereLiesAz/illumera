@@ -951,6 +951,8 @@ class PlaybackSessionActionsTest {
         assertTrue(vm.torrentProgress?.sourceError == true)
         // The player must move on to the next source even with auto-fallback off.
         assertTrue(vm.torrentProgress?.forceFallback == true)
+        // Nothing on screen reads as an error while the next source is tried.
+        assertEquals("Trying the next source", vm.torrentProgress?.status)
     }
 
     @Test

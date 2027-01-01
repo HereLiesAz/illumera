@@ -1445,7 +1445,7 @@ class PlaybackSessionViewModel @Inject constructor(
             return
         }
         val nextPosition = candidates.indexOf(nextStream) + 1
-        playbackStatus = "That source didn't play · trying source $nextPosition of ${candidates.size}"
+        playbackStatus = "Trying source $nextPosition of ${candidates.size}"
 
         val nextUrl = resolvePlayableSourceUrl(nextStream)
         if (nextUrl == null) {
