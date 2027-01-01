@@ -53,6 +53,11 @@ class SearchScreenFocusTest {
                 onMovieClick = {}
             )
         }
+        // The first card must be composed before Down can name it; a loaded runner is late (#470).
+        compose.waitUntil(5_000) {
+            compose.onAllNodes(androidx.compose.ui.test.hasContentDescription("Movie 1"), useUnmergedTree = true)
+                .fetchSemanticsNodes().isNotEmpty()
+        }
         compose.onNode(hasSetTextAction()).requestFocus()
         compose.onNode(hasSetTextAction()).performKeyInput { pressKey(Key.DirectionDown) }
         compose.waitForIdle()

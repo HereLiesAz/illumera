@@ -35,7 +35,7 @@ object AppErrors {
         // Missing torrent peers is a source failure, not an application crash.
         // TorrentService has already signalled sourceError for ranked fallback.
         if (isExpectedTorrentMetadataTimeout(tag, message) || isExpectedDebridMiss(tag, message)) return
-        if (isOffline(error) || isExpectedRemoteFailure(error)) return
+        if (isOffline(error) || isExpectedRemoteFailure(error) || isSignedOut(error)) return
         if (!CrashReporting.isAvailable() || !ACRA.isInitialised) return
 
         val callSite = Throwable().stackTrace
@@ -49,6 +49,12 @@ object AppErrors {
         runCatching { ACRA.errorReporter.handleSilentException(handled) }
     }
 }
+
+/** An account's session ended (#472): the person signs in again; there is no app defect to file. */
+internal fun isSignedOut(error: Throwable?): Boolean =
+    generateSequence(error) { it.cause.takeIf { cause -> cause !== it } }
+        .take(10)
+        .any { it is com.hereliesaz.illumera.data.remote.StremioAuthError.InvalidCredentials }
 
 /**
  * The device couldn't reach the network (no DNS, no route, connection or call timed out).
