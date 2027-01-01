@@ -536,6 +536,15 @@ fun PlaybackSettings(
                 onBack = onGoBack
             )
 
+            val downloaderOn by viewModel.downloaderModeEnabled.collectAsState()
+            SettingToggleRow(
+                label = "Downloader Mode",
+                subtitle = "Start downloads from the sources list; the first ready one plays while the list is open. Needs a debrid service",
+                isChecked = downloaderOn,
+                onCheckedChange = { viewModel.setDownloaderModeEnabled(it) },
+                onBack = onGoBack
+            )
+
             // INFO PANEL (the player's Info button, as a default)
             val playerInfoOn by viewModel.playerInfoEnabled.collectAsState()
             SettingToggleRow(

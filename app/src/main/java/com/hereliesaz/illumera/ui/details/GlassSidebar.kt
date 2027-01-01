@@ -1,5 +1,10 @@
 package com.hereliesaz.illumera.ui.details
 
+import androidx.compose.material.icons.filled.Block
+import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import com.hereliesaz.illumera.data.debrid.downloadingFirst
 import androidx.compose.ui.window.PopupProperties
 
 import android.view.KeyEvent
@@ -509,10 +514,26 @@ fun SourcesContent(
             .distinct()
     }
 
-    val filtered = remember(actualStreams, filter) {
+    val downloads = com.hereliesaz.illumera.ui.components.LocalDownloadActions.current
+    val inAddon = remember(actualStreams, filter, downloads.removed) {
         actualStreams.filter {
-            filter == "All Addons" || it.addonDisplayName == filter
+            (filter == "All Addons" || it.addonDisplayName == filter) &&
+                it.infoHash?.trim()?.lowercase() !in downloads.removed
         }
+    }
+    // Downloads sit on top, with their percentage.
+    val filtered = inAddon.downloadingFirst(debridStatuses)
+
+    // The first picked download that can stream plays, unless something already is.
+    LaunchedEffect(debridStatuses, downloads) {
+        if (selectedStreamId != null) return@LaunchedEffect
+        val ready = actualStreams.firstOrNull {
+            val hash = it.infoHash?.trim()?.lowercase()
+            hash in downloads.picked && debridStatuses[hash]?.kind ==
+                com.hereliesaz.illumera.data.model.debrid.DebridSourceStatus.Kind.READY
+        } ?: return@LaunchedEffect
+        downloads.picked.clear()
+        onSourceClick(ready)
     }
 
     // -1 (not 0) when selectedStreamId doesn't appear in this filtered subset — otherwise
@@ -604,6 +625,9 @@ fun SourcesContent(
                         }
                     } else {
                         itemsIndexed(filtered, key = { index, s -> "${index}_${s.sourceSelectionId ?: s.addonTransportUrl ?: s.url ?: index}" }) { index, s ->
+                            val hash = s.infoHash?.trim()?.lowercase()
+                            val status = hash?.let(debridStatuses::get)
+                            Row(verticalAlignment = Alignment.CenterVertically) {
                             RawSourceItem(
                                 stream = s,
                                 isPlaying = index == selectedIndex && selectedStreamId != null,
@@ -612,8 +636,23 @@ fun SourcesContent(
                                 debridStatus = s.infoHash?.trim()?.lowercase()?.let(debridStatuses::get),
                                 onToggleExcluded = onToggleSourceExcluded?.let { callback -> { callback(s) } },
                                 onToggleSourceListDisabled = onToggleSourceListDisabled,
-                                modifier = if (index == focusIndex) Modifier.focusRequester(focusRequester) else Modifier
+                                modifier = Modifier.weight(1f).then(
+                                    if (index == focusIndex) Modifier.focusRequester(focusRequester) else Modifier
+                                )
                             ) { onSourceClick(s) }
+                            if (hash != null && downloads.canDownload) {
+                                if (downloads.downloaderMode && status == null) {
+                                    IconButton(onClick = { downloads.picked.add(hash); downloads.onStart(s) }) {
+                                        Icon(Icons.Default.PlayArrow, contentDescription = "Start download", tint = MaterialTheme.colorScheme.onBackground)
+                                    }
+                                }
+                                if (status != null && status.kind != com.hereliesaz.illumera.data.model.debrid.DebridSourceStatus.Kind.READY) {
+                                    IconButton(onClick = { downloads.picked.remove(hash); downloads.onRemove(s) }) {
+                                        Icon(Icons.Default.Block, contentDescription = "Remove download", tint = MaterialTheme.colorScheme.onBackground)
+                                    }
+                                }
+                            }
+                            }
                         }
                     }
                 }

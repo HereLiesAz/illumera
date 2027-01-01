@@ -110,3 +110,7 @@ On the "Who is watching?" screen, choose **Add profile** (up to six profiles). *
 - Avatar and theme (a custom picture is duplicated)
 
 A fork is ready to use at once and returns you to the picker without signing in. It shares the source's accounts, not its future changes: later edits to either profile stay separate. Signing out of Trakt, Stremio or wutch.tv in one profile leaves the other profile signed in. If anything can't be copied (for example secure storage is unavailable) the new profile is removed and an error is shown.
+
+## Downloads
+
+In a sources list, torrents downloading to your debrid service are on top, with their percentage. The circle-slash button deletes one from your debrid account and drops it from the list until the app restarts. With Settings → Downloader Mode on, the start button downloads a source without playing it; pick several and the first ready one plays while the list is open. Debrid downloads can't be paused. Downloading to the device isn't available yet.

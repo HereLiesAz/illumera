@@ -558,6 +558,22 @@ class PlaybackSessionViewModel @Inject constructor(
     val debridStatuses: StateFlow<Map<String, DebridSourceStatus>>
         get() = debridManager.sourceStatuses
 
+    val removedTorrents: StateFlow<Set<String>> get() = debridManager.removed
+    fun canDownloadTorrents(): Boolean = debridManager.canRouteTorrents()
+
+    fun startDownload(stream: Stream) {
+        val url = resolvePlayableSourceUrl(stream)?.takeIf { it.startsWith("magnet:") } ?: return
+        viewModelScope.launch {
+            if (!debridManager.startDownload(url)) playbackStatus = "Your debrid service refused that download"
+        }
+    }
+
+    fun removeDownload(stream: Stream) {
+        val hash = stream.infoHash ?: return
+        debridAttempts.removeAll { it.infoHash.equals(hash, ignoreCase = true) }
+        viewModelScope.launch { debridManager.removeTorrent(hash) }
+    }
+
     /** Reads the debrid accounts again so [debridStatuses] stays current. */
     suspend fun refreshDebridStatuses() = debridManager.refreshSourceStatuses()
 
@@ -1459,7 +1475,9 @@ class PlaybackSessionViewModel @Inject constructor(
         // to the first candidate and loop forever. Guard: no stream found = no fallback.
         val nextStream = if (currentIndex < 0) null
         else candidates.drop(currentIndex + 1)
-            .filterNot { next -> viewerLeft.any { it === next } }
+            .filterNot { next ->
+                viewerLeft.any { it === next } || next.infoHash?.lowercase() in debridManager.removed.value
+            }
             .readyFirst(debridManager.readyHashes())
             .firstOrNull(::isPlayable)
         if (nextStream == null) {

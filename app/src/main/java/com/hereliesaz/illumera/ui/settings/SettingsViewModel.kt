@@ -15,8 +15,12 @@ class SettingsViewModel @Inject constructor(
     private val personalRowPrefs: com.hereliesaz.illumera.data.recommend.PersonalRowPrefs,
     private val torrentVpnGuard: com.hereliesaz.illumera.data.torrent.TorrentVpnGuard,
     private val playerInfoPreference: com.hereliesaz.illumera.data.player.PlayerInfoPreference,
-    private val streamSortingService: com.hereliesaz.illumera.data.stream.StreamSortingService
+    private val streamSortingService: com.hereliesaz.illumera.data.stream.StreamSortingService,
+    private val downloaderModePreference: com.hereliesaz.illumera.data.debrid.DownloaderModePreference
 ) : ViewModel() {
+
+    val downloaderModeEnabled = downloaderModePreference.enabled
+    fun setDownloaderModeEnabled(value: Boolean) = downloaderModePreference.setEnabled(value)
 
     private val _sourceHistoryReset = kotlinx.coroutines.flow.MutableStateFlow(false)
     /** True once the learned source history has been cleared on this visit. */

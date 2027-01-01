@@ -115,6 +115,7 @@ class PlaybackSessionActionsTest {
         every { sourceSelectionStore.findPreferredStream(any(), any(), any()) } returns null
         every { debridManager.canRouteTorrents() } returns false
         coEvery { debridManager.readyHashes() } returns emptySet()
+        every { debridManager.removed } returns MutableStateFlow(emptySet())
         coEvery { addonRepository.getStreams(any(), any(), any(), any(), any(), any()) } returns emptyList()
     }
 
