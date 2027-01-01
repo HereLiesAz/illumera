@@ -1,5 +1,19 @@
 package com.hereliesaz.illumera.ui.browser
 
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.ContentPaste
+import androidx.compose.material.icons.filled.ContentCopy
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.automirrored.filled.ArrowForward
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.Icons
+import androidx.compose.material3.IconButtonDefaults
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.Icon
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.foundation.layout.offset
 import android.annotation.SuppressLint
 import android.graphics.Bitmap
 import android.os.SystemClock
@@ -52,7 +66,6 @@ import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
-import com.hereliesaz.illumera.ui.addons.VoidButton
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
@@ -191,6 +204,54 @@ fun InAppBrowser(
         if (result == ElementResult.EDIT) web?.let(::startTyping)
     }
 
+    val clipboard = context.getSystemService(android.content.ClipboardManager::class.java)
+    // Where the copy and paste menu is open, in view pixels.
+    var editMenu by remember { mutableStateOf<Offset?>(null) }
+
+    fun copy() {
+        web?.evaluateJavascript(COPY_SCRIPT) { raw ->
+            val text = scriptString(raw)
+            if (text.isEmpty()) Toast.makeText(context, "Nothing to copy", Toast.LENGTH_SHORT).show()
+            else clipboard?.setPrimaryClip(android.content.ClipData.newPlainText("text", text))
+        }
+    }
+
+    fun paste() {
+        val text = clipboard?.primaryClip?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.coerceToText(context)?.toString()
+        if (text.isNullOrEmpty()) {
+            Toast.makeText(context, "Clipboard is empty", Toast.LENGTH_SHORT).show()
+            return
+        }
+        web?.evaluateJavascript(pasteScript(text)) { done ->
+            if (done != "true") Toast.makeText(context, "Select a text field first", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    // Held OK over (or on) a text field selects its text and offers copy and paste there;
+    // anywhere else it swaps the browse mode.
+    fun longPress() {
+        val page = web ?: return
+        val point = if (mode == BrowseMode.POINTER && surface.width > 0 && surface.height > 0) {
+            cursor.x / surface.width to cursor.y / surface.height
+        } else null
+        page.evaluateJavascript(selectFieldScript(point)) { raw ->
+            val at = scriptPoint(raw)
+            if (at == null) {
+                setMode(mode.toggled())
+            } else {
+                // Focus, without the keyboard, is what draws the highlight.
+                page.isFocusableInTouchMode = true
+                page.requestFocus()
+                editMenu = Offset(at.first * surface.width, at.second * surface.height)
+            }
+        }
+    }
+
+    fun closeEditMenu() {
+        editMenu = null
+        stopTyping()
+    }
+
     // An arrow in element mode: on to the next element; at the edge, scroll the page instead
     // (and past the very top, on to the toolbar).
     fun moveElement(direction: String, step: Float) {
@@ -216,9 +277,11 @@ fun InAppBrowser(
             horizontalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(8.dp),
             verticalAlignment = androidx.compose.ui.Alignment.CenterVertically
         ) {
-            VoidButton("Back", { web?.goBack() }, Modifier.width(96.dp), enabled = canGoBack, compact = true)
-            VoidButton("Forward", { web?.goForward() }, Modifier.width(112.dp), enabled = canGoForward, compact = true)
-            VoidButton("Reload", { web?.reload() }, Modifier.width(104.dp), compact = true)
+            BrowserButton(Icons.AutoMirrored.Filled.ArrowBack, "Back", canGoBack) { web?.goBack() }
+            BrowserButton(Icons.AutoMirrored.Filled.ArrowForward, "Forward", canGoForward) { web?.goForward() }
+            BrowserButton(Icons.Default.Refresh, "Reload") { web?.reload() }
+            BrowserButton(Icons.Default.ContentCopy, "Copy") { copy() }
+            BrowserButton(Icons.Default.ContentPaste, "Paste") { paste() }
             Column(Modifier.weight(1f).padding(horizontal = 8.dp)) {
                 Text(
                     title.ifBlank { displayHost(pageUrl) },
@@ -237,7 +300,7 @@ fun InAppBrowser(
                     )
                 }
             }
-            VoidButton("Close", { latestOnClose() }, Modifier.width(96.dp), compact = true)
+            BrowserButton(Icons.Default.Close, "Close") { latestOnClose() }
         }
         Box(
             Modifier.fillMaxWidth().height(3.dp)
@@ -271,7 +334,7 @@ fun InAppBrowser(
                             else -> CenterPress.NONE
                         }
                         when (press) {
-                            CenterPress.LONG -> setMode(mode.toggled())
+                            CenterPress.LONG -> longPress()
                             CenterPress.TAP -> if (mode == BrowseMode.POINTER) click() else activateElement()
                             CenterPress.NONE -> Unit
                         }
@@ -371,6 +434,15 @@ fun InAppBrowser(
                     }
                 }
             )
+            editMenu?.let { at ->
+                Box(Modifier.offset { androidx.compose.ui.unit.IntOffset(at.x.toInt(), at.y.toInt()) }) {
+                    DropdownMenu(expanded = true, onDismissRequest = { closeEditMenu() }) {
+                        com.hereliesaz.illumera.ui.audio.FollowNavigationSounds() // Menus are their own window.
+                        DropdownMenuItem(text = { Text("Copy") }, onClick = { copy(); closeEditMenu() })
+                        DropdownMenuItem(text = { Text("Paste") }, onClick = { paste(); closeEditMenu() })
+                    }
+                }
+            }
             if (mode == BrowseMode.POINTER) {
                 Canvas(Modifier.fillMaxSize()) {
                     drawCircle(Color.Black.copy(alpha = 0.55f), radius = 13.dp.toPx(), center = cursor)
@@ -383,12 +455,29 @@ fun InAppBrowser(
             when {
                 typing -> "Typing · Back closes the keyboard"
                 mode == BrowseMode.ELEMENTS ->
-                    "Arrows select links and buttons · OK opens · Hold OK for the pointer"
-                else -> "Arrows move the pointer · OK clicks · Hold OK to select elements · Up past the top reaches the toolbar"
+                    "Arrows select links and buttons · OK opens · Hold OK for the pointer, or to copy and paste in a text field"
+                else -> "Arrows move the pointer · OK clicks · Hold OK to select elements, or to copy and paste in a text field · Up past the top reaches the toolbar"
             },
             color = MaterialTheme.colorScheme.onBackground.copy(alpha = 0.55f),
             style = MaterialTheme.typography.bodySmall,
             modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp)
         )
+    }
+}
+
+/** A toolbar icon, named for screen readers; the focused one is filled so the remote can be followed. */
+@Composable
+private fun BrowserButton(icon: ImageVector, label: String, enabled: Boolean = true, onClick: () -> Unit) {
+    var focused by remember { mutableStateOf(false) }
+    IconButton(
+        onClick = onClick,
+        enabled = enabled,
+        modifier = Modifier.onFocusChanged { focused = it.isFocused },
+        colors = IconButtonDefaults.iconButtonColors(
+            containerColor = if (focused) MaterialTheme.colorScheme.onBackground else Color.Transparent,
+            contentColor = if (focused) MaterialTheme.colorScheme.background else MaterialTheme.colorScheme.onBackground
+        )
+    ) {
+        Icon(icon, contentDescription = label)
     }
 }

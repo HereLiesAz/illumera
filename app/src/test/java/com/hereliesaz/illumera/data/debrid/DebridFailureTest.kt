@@ -34,4 +34,14 @@ class DebridFailureTest {
         assertEquals(listOf("B", "a", "c"), streams.readyFirst(setOf("b")).map { it.infoHash })
         assertEquals(streams, streams.readyFirst(emptySet()))
     }
+
+    @Test
+    fun `downloads are listed first`() {
+        val streams = listOf("a", "b", "c").map { com.hereliesaz.illumera.data.model.stremio.Stream(infoHash = it) }
+        val statuses = mapOf(
+            "a" to com.hereliesaz.illumera.data.model.debrid.DebridSourceStatus(com.hereliesaz.illumera.data.model.debrid.DebridSourceStatus.Kind.READY),
+            "c" to com.hereliesaz.illumera.data.model.debrid.DebridSourceStatus(com.hereliesaz.illumera.data.model.debrid.DebridSourceStatus.Kind.DOWNLOADING, 40)
+        )
+        assertEquals(listOf("c", "a", "b"), streams.downloadingFirst(statuses).map { it.infoHash })
+    }
 }

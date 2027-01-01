@@ -945,7 +945,7 @@ class DetailsViewModel @Inject constructor(
         val ready = if (autoSelectSource) debridManager?.readyHashes().orEmpty() else emptySet()
         val selectableStreams = streams.filterNot {
             (it.sourceSelectionId ?: it.addonTransportUrl ?: it.url) in excludedSourceIds
-        }.readyFirst(ready)
+        }.let(com.hereliesaz.illumera.data.stream.SourceView::apply).readyFirst(ready)
 
         // Remembered choices are still available for manual picking. Once automatic
         // ranking has evidence, they no longer override the fastest eligible source.

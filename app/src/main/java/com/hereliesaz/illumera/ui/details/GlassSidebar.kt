@@ -1,5 +1,11 @@
 package com.hereliesaz.illumera.ui.details
 
+import androidx.compose.material3.TextButton
+import androidx.compose.material.icons.filled.Block
+import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import com.hereliesaz.illumera.data.debrid.downloadingFirst
 import androidx.compose.ui.window.PopupProperties
 
 import android.view.KeyEvent
@@ -484,6 +490,42 @@ fun EpisodesContent(
 
 // --- CONTENT: SOURCES ---
 
+/** "Sort by", then, once a field is chosen, "<" or ">" and the value that bounds it. */
+@Composable
+private fun SourceViewControls() {
+    val view = com.hereliesaz.illumera.data.stream.SourceView
+    val fields = com.hereliesaz.illumera.data.stream.SourceView.Field.entries
+    SourceViewMenu(view.field?.label ?: "Sort by", listOf("Default") + fields.map { it.label }) { index ->
+        view.sortBy(fields.getOrNull(index - 1))
+    }
+    val field = view.field ?: return
+    TextButton(onClick = { view.moreThan = !view.moreThan }) { Text(if (view.moreThan) ">" else "<") }
+    val limits = view.limits(field)
+    SourceViewMenu(view.limit?.label ?: "Any", listOf("Any") + limits.map { it.label }) { index ->
+        view.limit = limits.getOrNull(index - 1)
+    }
+}
+
+@Composable
+private fun SourceViewMenu(current: String, options: List<String>, onPick: (Int) -> Unit) {
+    var open by remember { mutableStateOf(false) }
+    Box {
+        TextButton(onClick = { open = true }) { Text("$current ▾") }
+        DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
+            com.hereliesaz.illumera.ui.audio.FollowNavigationSounds() // Menus are their own window.
+            options.forEachIndexed { index, label ->
+                DropdownMenuItem(
+                    text = { Text(label) },
+                    onClick = {
+                        open = false
+                        onPick(index)
+                    }
+                )
+            }
+        }
+    }
+}
+
 @OptIn(ExperimentalComposeUiApi::class)
 @Composable
 fun SourcesContent(
@@ -509,10 +551,30 @@ fun SourcesContent(
             .distinct()
     }
 
-    val filtered = remember(actualStreams, filter) {
-        actualStreams.filter {
-            filter == "All Addons" || it.addonDisplayName == filter
-        }
+    val downloads = com.hereliesaz.illumera.ui.components.LocalDownloadActions.current
+    val view = com.hereliesaz.illumera.data.stream.SourceView
+    val inAddon = remember(actualStreams, filter, downloads.removed, view.field, view.limit, view.moreThan) {
+        view.order(actualStreams.filter(view::passes))
+    }.let { limited ->
+        limited
+            .filter {
+                (filter == "All Addons" || it.addonDisplayName == filter) &&
+                    it.infoHash?.trim()?.lowercase() !in downloads.removed
+            }
+    }
+    // Downloads sit on top, with their percentage.
+    val filtered = inAddon.downloadingFirst(debridStatuses)
+
+    // The first picked download that can stream plays, unless something already is.
+    LaunchedEffect(debridStatuses, downloads) {
+        if (selectedStreamId != null) return@LaunchedEffect
+        val ready = actualStreams.firstOrNull {
+            val hash = it.infoHash?.trim()?.lowercase()
+            hash in downloads.picked && debridStatuses[hash]?.kind ==
+                com.hereliesaz.illumera.data.model.debrid.DebridSourceStatus.Kind.READY
+        } ?: return@LaunchedEffect
+        downloads.picked.clear()
+        onSourceClick(ready)
     }
 
     // -1 (not 0) when selectedStreamId doesn't appear in this filtered subset — otherwise
@@ -540,7 +602,11 @@ fun SourcesContent(
     }
 
     Column {
-        Text("Select Source", style = MaterialTheme.typography.titleLarge, color = MaterialTheme.colorScheme.onBackground)
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text("Select Source", style = MaterialTheme.typography.titleLarge, color = MaterialTheme.colorScheme.onBackground)
+            Spacer(Modifier.weight(1f))
+            SourceViewControls()
+        }
         Text(title, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.primary)
         // Per addon: how many sources it gave, or why none. Makes a short list explainable.
         if (streams != null && streamOutcomes.isNotEmpty()) {
@@ -604,6 +670,9 @@ fun SourcesContent(
                         }
                     } else {
                         itemsIndexed(filtered, key = { index, s -> "${index}_${s.sourceSelectionId ?: s.addonTransportUrl ?: s.url ?: index}" }) { index, s ->
+                            val hash = s.infoHash?.trim()?.lowercase()
+                            val status = hash?.let(debridStatuses::get)
+                            Row(verticalAlignment = Alignment.CenterVertically) {
                             RawSourceItem(
                                 stream = s,
                                 isPlaying = index == selectedIndex && selectedStreamId != null,
@@ -612,8 +681,23 @@ fun SourcesContent(
                                 debridStatus = s.infoHash?.trim()?.lowercase()?.let(debridStatuses::get),
                                 onToggleExcluded = onToggleSourceExcluded?.let { callback -> { callback(s) } },
                                 onToggleSourceListDisabled = onToggleSourceListDisabled,
-                                modifier = if (index == focusIndex) Modifier.focusRequester(focusRequester) else Modifier
+                                modifier = Modifier.weight(1f).then(
+                                    if (index == focusIndex) Modifier.focusRequester(focusRequester) else Modifier
+                                )
                             ) { onSourceClick(s) }
+                            if (hash != null && downloads.canDownload) {
+                                if (downloads.downloaderMode && status == null) {
+                                    IconButton(onClick = { downloads.picked.add(hash); downloads.onStart(s) }) {
+                                        Icon(Icons.Default.PlayArrow, contentDescription = "Start download", tint = MaterialTheme.colorScheme.onBackground)
+                                    }
+                                }
+                                if (status != null && status.kind != com.hereliesaz.illumera.data.model.debrid.DebridSourceStatus.Kind.READY) {
+                                    IconButton(onClick = { downloads.picked.remove(hash); downloads.onRemove(s) }) {
+                                        Icon(Icons.Default.Block, contentDescription = "Remove download", tint = MaterialTheme.colorScheme.onBackground)
+                                    }
+                                }
+                            }
+                            }
                         }
                     }
                 }
@@ -1317,23 +1401,25 @@ fun RawSourceItem(
             onDismissRequest = { if (!dpadKeyHeld) menuExpanded = false }
         ) {
             com.hereliesaz.illumera.ui.audio.FollowNavigationSounds() // Menus are their own window.
-            if (onToggleExcluded != null) {
-                DropdownMenuItem(
-                    text = { Text(if (isExcluded) "Include in source queue" else "Exclude from source queue") },
-                    onClick = {
-                        menuExpanded = false
-                        onToggleExcluded()
-                    }
-                )
-            }
-            if (onToggleSourceListDisabled != null) {
-                DropdownMenuItem(
-                    text = { Text(if (sourceListDisabled) "Enable source list for this video" else "Disable source list for this video") },
-                    onClick = {
-                        menuExpanded = false
-                        onToggleSourceListDisabled()
-                    }
-                )
+            com.hereliesaz.illumera.ui.components.WrappingMenuItems {
+                if (onToggleExcluded != null) {
+                    DropdownMenuItem(
+                        text = { Text(if (isExcluded) "Include in source queue" else "Exclude from source queue") },
+                        onClick = {
+                            menuExpanded = false
+                            onToggleExcluded()
+                        }
+                    )
+                }
+                if (onToggleSourceListDisabled != null) {
+                    DropdownMenuItem(
+                        text = { Text(if (sourceListDisabled) "Enable source list for this video" else "Disable source list for this video") },
+                        onClick = {
+                            menuExpanded = false
+                            onToggleSourceListDisabled()
+                        }
+                    )
+                }
             }
         }
     }

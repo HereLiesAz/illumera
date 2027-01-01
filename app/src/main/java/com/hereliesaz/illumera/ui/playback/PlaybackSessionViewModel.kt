@@ -558,6 +558,22 @@ class PlaybackSessionViewModel @Inject constructor(
     val debridStatuses: StateFlow<Map<String, DebridSourceStatus>>
         get() = debridManager.sourceStatuses
 
+    val removedTorrents: StateFlow<Set<String>> get() = debridManager.removed
+    fun canDownloadTorrents(): Boolean = debridManager.canRouteTorrents()
+
+    fun startDownload(stream: Stream) {
+        val url = resolvePlayableSourceUrl(stream)?.takeIf { it.startsWith("magnet:") } ?: return
+        viewModelScope.launch {
+            if (!debridManager.startDownload(url)) playbackStatus = "Your debrid service refused that download"
+        }
+    }
+
+    fun removeDownload(stream: Stream) {
+        val hash = stream.infoHash ?: return
+        debridAttempts.removeAll { it.infoHash.equals(hash, ignoreCase = true) }
+        viewModelScope.launch { debridManager.removeTorrent(hash) }
+    }
+
     /** Reads the debrid accounts again so [debridStatuses] stays current. */
     suspend fun refreshDebridStatuses() = debridManager.refreshSourceStatuses()
 
@@ -1005,13 +1021,15 @@ class PlaybackSessionViewModel @Inject constructor(
                 val adaptive = profile?.sourceSortingEnabled == true && (autoplay || autoSelect) &&
                     streamSortingService.hasStartupHistory()
                 val ready = if (autoplay || autoSelect) debridManager.readyHashes() else emptySet()
-                val held = streams.firstOrNull { it.infoHash?.lowercase() in ready && isPlayable(it) }
+                // The sources list's sort and limit bind automatic picks too.
+                val shown = com.hereliesaz.illumera.data.stream.SourceView.apply(streams)
+                val held = shown.firstOrNull { it.infoHash?.lowercase() in ready && isPlayable(it) }
                 val streamToPlay = held
-                    ?: (if (adaptive) streams.firstOrNull(::isPlayable) else null)
-                    ?: bingeMatch?.takeIf { resolvePlayableSourceUrl(it) != null }
-                    ?: preferred?.takeIf { resolvePlayableSourceUrl(it) != null }
+                    ?: (if (adaptive || com.hereliesaz.illumera.data.stream.SourceView.field != null) shown.firstOrNull(::isPlayable) else null)
+                    ?: bingeMatch?.takeIf { it in shown && resolvePlayableSourceUrl(it) != null }
+                    ?: preferred?.takeIf { it in shown && resolvePlayableSourceUrl(it) != null }
                     ?: if (autoplay || autoSelect) {
-                        streams.firstOrNull { resolvePlayableSourceUrl(it) != null }
+                        shown.firstOrNull { resolvePlayableSourceUrl(it) != null }
                     } else null
                 val nextUrl = streamToPlay?.let(::resolvePlayableSourceUrl)
 
@@ -1202,11 +1220,13 @@ class PlaybackSessionViewModel @Inject constructor(
                 val adaptive = profile?.sourceSortingEnabled == true && (autoplay || autoSelect) &&
                     streamSortingService.hasStartupHistory()
                 val ready = if (autoplay || autoSelect) debridManager.readyHashes() else emptySet()
-                val held = streams.firstOrNull { it.infoHash?.lowercase() in ready && isPlayable(it) }
+                // The sources list's sort and limit bind automatic picks too.
+                val shown = com.hereliesaz.illumera.data.stream.SourceView.apply(streams)
+                val held = shown.firstOrNull { it.infoHash?.lowercase() in ready && isPlayable(it) }
                 val streamToPlay = held
-                    ?: (if (adaptive) streams.firstOrNull(::isPlayable) else null)
-                    ?: bingeMatch
-                    ?: if (autoSelect) streams.firstOrNull(::isPlayable) else null
+                    ?: (if (adaptive || com.hereliesaz.illumera.data.stream.SourceView.field != null) shown.firstOrNull(::isPlayable) else null)
+                    ?: bingeMatch?.takeIf { it in shown }
+                    ?: if (autoSelect) shown.firstOrNull(::isPlayable) else null
                 val epUrl = streamToPlay?.let(::resolvePlayableSourceUrl)
 
                 if (streamToPlay == null || epUrl == null) {
@@ -1458,8 +1478,12 @@ class PlaybackSessionViewModel @Inject constructor(
         // If currentIndex is -1 (stream not found), drop(0) would wrap back
         // to the first candidate and loop forever. Guard: no stream found = no fallback.
         val nextStream = if (currentIndex < 0) null
-        else candidates.drop(currentIndex + 1)
-            .filterNot { next -> viewerLeft.any { it === next } }
+        else com.hereliesaz.illumera.data.stream.SourceView.order(candidates)
+            .let { shown -> shown.drop(shown.indexOfFirst { it === candidates[currentIndex] } + 1) }
+            .filter(com.hereliesaz.illumera.data.stream.SourceView::passes)
+            .filterNot { next ->
+                viewerLeft.any { it === next } || next.infoHash?.lowercase() in debridManager.removed.value
+            }
             .readyFirst(debridManager.readyHashes())
             .firstOrNull(::isPlayable)
         if (nextStream == null) {

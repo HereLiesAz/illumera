@@ -545,6 +545,7 @@ private class BrowserRequest(val url: String, val onAddonLink: ((String) -> Unit
 
 @AndroidEntryPoint
 class MainActivity : ComponentActivity(), com.hereliesaz.illumera.ui.browser.InAppBrowserHost {
+    @Inject lateinit var downloaderModePreference: com.hereliesaz.illumera.data.debrid.DownloaderModePreference
     @Inject
     lateinit var webPageVideoResolver: com.hereliesaz.illumera.data.web.WebPageVideoResolver
 
@@ -751,6 +752,19 @@ class MainActivity : ComponentActivity(), com.hereliesaz.illumera.ui.browser.InA
             // configuration change and TorrentService's callbacks always reach it.
             val session = hiltViewModel<PlaybackSessionViewModel>(viewModelStoreOwner = this@MainActivity)
             val debridStatuses by session.debridStatuses.collectAsStateWithLifecycle()
+            val removedTorrents by session.removedTorrents.collectAsStateWithLifecycle()
+            val downloaderMode by downloaderModePreference.enabled.collectAsStateWithLifecycle()
+            val pickedDownloads = remember { androidx.compose.runtime.mutableStateListOf<String>() }
+            val downloadActions = remember(removedTorrents, downloaderMode, debridStatuses.isEmpty()) {
+                com.hereliesaz.illumera.ui.components.DownloadActions(
+                    downloaderMode = downloaderMode,
+                    canDownload = session.canDownloadTorrents(),
+                    removed = removedTorrents,
+                    onStart = session::startDownload,
+                    onRemove = session::removeDownload,
+                    picked = pickedDownloads
+                )
+            }
             // A queue start stays pending while the viewer is on the advanced-to title's pages.
             LaunchedEffect(topKey) {
                 if (topKey !is DetailsKey && topKey !is CastKey && topKey !is StudioKey && topKey !is com.hereliesaz.illumera.ui.navigation.MoreLikeThisKey && topKey != PlayerKey) {
@@ -867,6 +881,7 @@ class MainActivity : ComponentActivity(), com.hereliesaz.illumera.ui.browser.InA
             LumeraTheme(theme = currentTheme) {
                 CompositionLocalProvider(
                     com.hereliesaz.illumera.ui.audio.LocalNavigationSounds provides navigationSounds,
+                    com.hereliesaz.illumera.ui.components.LocalDownloadActions provides downloadActions,
                     LocalRoundCorners provides roundCorners,
                     LocalHubRoundCorners provides hubRoundCorners,
                     // ONE shimmer clock for the whole app: every screen's art-less cards and

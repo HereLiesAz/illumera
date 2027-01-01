@@ -188,6 +188,52 @@ class DebridManager @Inject constructor(
         return sourceStatuses.value.filterValues { it.kind == DebridSourceStatus.Kind.READY }.keys
     }
 
+    // Torrents the viewer removed: out of every lineup until the app is restarted.
+    private val _removed = MutableStateFlow<Set<String>>(emptySet())
+    val removed: StateFlow<Set<String>> = _removed
+
+    // Downloads started from the list; a slow magnet still needs its files chosen.
+    private val started = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+
+    /** Sends [magnet] to the first service that takes it, without waiting or playing. */
+    suspend fun startDownload(magnet: String): Boolean {
+        val hash = magnetInfoHash(magnet) ?: return false
+        setInFlight(hash, DebridSourceStatus(DebridSourceStatus.Kind.ADDING))
+        try {
+            for ((provider, key) in connectedKeys()) {
+                if (!serviceFor(provider).supportsAddMagnet) continue
+                if (addWithRetry(provider, key, magnet) is DebridResult.Success) {
+                    started += hash
+                    return true
+                }
+            }
+            return false
+        } finally {
+            synchronized(inFlightStatuses) { inFlightStatuses.remove(hash) }
+            publishSourceStatuses()
+            refreshSourceStatuses()
+        }
+    }
+
+    /** Cancels [infoHash]: deletes it from every connected account, however it got there. */
+    suspend fun removeTorrent(infoHash: String) {
+        val hash = infoHash.trim().lowercase().takeIf { it.isNotEmpty() } ?: return
+        _removed.value = _removed.value + hash
+        started -= hash
+        (progressLibrary() as? DebridResult.Success)?.value
+            ?.filter { it.infoHash?.trim()?.lowercase() == hash }
+            ?.forEach { item ->
+                val key = getApiKey(item.provider) ?: return@forEach
+                val result = guarded { serviceFor(item.provider).deleteItem(key, item) }
+                if (result is DebridResult.Failure) AppErrors.w("DebridManager", "Removing a torrent failed", Exception(result.message))
+            }
+        synchronized(inFlightStatuses) {
+            inFlightStatuses.remove(hash)
+            libraryStatuses = libraryStatuses - hash
+        }
+        publishSourceStatuses()
+    }
+
     private val progressPoller = DebridProgressPoller()
 
     /** Shared, fresh progress snapshot for visible source lists and active playback waits. */
@@ -196,11 +242,21 @@ class DebridManager @Inject constructor(
             synchronized(inFlightStatuses) { libraryStatuses = emptyMap() }
             publishSourceStatuses()
         } else {
-            applyLibrary((progressLibrary() as? DebridResult.Success)?.value ?: return)
+            val library = (progressLibrary() as? DebridResult.Success)?.value ?: return
+            selectStartedFiles(library)
+            applyLibrary(library)
         }
     }
 
     /** Every library read, wherever it happens, brings every source's status up to date. */
+    private suspend fun selectStartedFiles(library: List<DebridItem>) {
+        library.filter { it.infoHash?.lowercase() in started && it.status?.lowercase() == "waiting_files_selection" }
+            .forEach { item ->
+                val key = getApiKey(item.provider) ?: return@forEach
+                guarded { DebridResult.Success(serviceFor(item.provider).selectFiles(key, item)) }
+            }
+    }
+
     private fun applyLibrary(library: List<DebridItem>) {
         synchronized(inFlightStatuses) {
             libraryStatuses = library.mapNotNull { item ->
@@ -506,6 +562,10 @@ class DebridManager @Inject constructor(
         val keys = connectedKeys()
         if (keys.isEmpty()) return null
         val infoHash = magnetInfoHash(magnet)
+        if (infoHash != null && infoHash in _removed.value) {
+            onFailure("removed", false)
+            return null
+        }
 
         onStatus("Checking ${keys.first().first.displayName}", null)
         // Already in the account (a repeat watch, or a transfer finished earlier): no re-add.
@@ -654,6 +714,7 @@ class DebridManager @Inject constructor(
                 hashMatches || fileNamesMatch(fileName, candidate.name)
             }
 
+            if (infoHash != null && infoHash.lowercase() in _removed.value) return null
             if (item != null) {
                 if (isDeadStatus(item.status)) return null
                 if (item.status?.lowercase() == "waiting_files_selection") {
@@ -706,6 +767,13 @@ private val DEAD_STATUSES = setOf("magnet_error", "error", "virus", "dead")
 /** [this] with the torrents in [ready] moved to the front, each group keeping its order. */
 internal fun List<Stream>.readyFirst(ready: Set<String>): List<Stream> =
     if (ready.isEmpty()) this else sortedBy { it.infoHash?.trim()?.lowercase() !in ready }
+
+/** Torrents still on their way into debrid first, each group keeping its order. */
+internal fun List<Stream>.downloadingFirst(statuses: Map<String, DebridSourceStatus>): List<Stream> =
+    sortedBy {
+        val kind = it.infoHash?.trim()?.lowercase()?.let(statuses::get)?.kind
+        kind == null || kind == DebridSourceStatus.Kind.READY
+    }
 
 /** True when the service has given up on a torrent, as opposed to not being done with it. */
 internal fun isDeadStatus(status: String?): Boolean = status?.lowercase() in DEAD_STATUSES
