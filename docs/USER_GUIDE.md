@@ -85,7 +85,7 @@ Choose which repositories appear, and add your own, under **Settings → Integra
 ## When something goes wrong
 
 - **A source will not play:** use **Next source**, or pick another from **More sources**.
-- **"Your debrid service couldn't deliver this torrent":** that source was not cached or ran out of time. The next source is tried automatically.
+- **"Your debrid service couldn't deliver this torrent":** the text in brackets says why (refused by the service, or not finished in time). The next source is tried automatically.
 - **Nothing shows up:** check that the addons you expect are installed and enabled under **Add-ons → Installed**.
 - **Buttons or text look wrong:** tell us what you saw; a photo of the screen helps.
 

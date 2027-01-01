@@ -1,0 +1,24 @@
+package com.hereliesaz.illumera.data.debrid
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class DebridFailureTest {
+    @Test
+    fun `only a rejected key ends the wait`() {
+        assertTrue(isFatalPollFailure(401))
+        assertTrue(isFatalPollFailure(403))
+        listOf(null, 429, 500, 502, 503).forEach { assertFalse("$it", isFatalPollFailure(it)) }
+    }
+
+    @Test
+    fun `a refusal names the service on one short line`() {
+        assertEquals(
+            "Real-Debrid: HTTP 451: { \"error\": \"infringing_file\" }",
+            debridRefusal("Real-Debrid", "HTTP 451: {\n  \"error\": \"infringing_file\"\n}")
+        )
+        assertEquals(123, debridRefusal("X", "a".repeat(500)).length)
+    }
+}

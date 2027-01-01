@@ -198,4 +198,22 @@ class DebridProvidersParsingTest {
         assertEquals("r1", oc.id)
         assertEquals(emptyList<String>(), oc.directLinks)
     }
+
+    @Test
+    fun `real-debrid selects only the videos, or everything when none is recognised`() = runTest {
+        val selected = mutableListOf<Map<String, String>>()
+        var files = """[{"id":1,"path":"/a.mkv"},{"id":2,"path":"/a.nfo"},{"id":3,"path":"/b.mp4"}]"""
+        coEvery { http.post(match { it.endsWith("addMagnet") }, any(), any(), any()) } returns json("""{"id":"t"}""")
+        coEvery { http.get(match { it.endsWith("torrents/info/t") }, any(), any()) } answers {
+            json("""{"status":"waiting_files_selection","files":$files}""")
+        }
+        coEvery { http.post(match { it.endsWith("selectFiles/t") }, any(), capture(selected), any()) } returns json("{}")
+
+        val service = RealDebridService(http)
+        service.addMagnet("k", "magnet:?x").value()
+        files = """[{"id":1,"path":"/disc.iso"}]"""
+        service.addMagnet("k", "magnet:?x").value()
+
+        assertEquals(listOf("1,3", "all"), selected.map { it["files"] })
+    }
 }

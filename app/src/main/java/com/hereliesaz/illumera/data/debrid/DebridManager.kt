@@ -474,12 +474,16 @@ class DebridManager @Inject constructor(
      *
      * The first service that accepts the magnet is the one used; services that can't add
      * magnets are skipped.
+     *
+     * A null return is explained through [onFailure]: why each service refused, or that the
+     * accepting one never delivered.
      */
     suspend fun resolveMagnet(
         magnet: String,
         wanted: WantedFile,
         maxWaitSeconds: Int,
-        onStatus: (status: String, percent: Int?) -> Unit = { _, _ -> }
+        onStatus: (status: String, percent: Int?) -> Unit = { _, _ -> },
+        onFailure: (reason: String) -> Unit = {}
     ): String? {
         val keys = connectedKeys()
         if (keys.isEmpty()) return null
@@ -495,6 +499,7 @@ class DebridManager @Inject constructor(
             ?.let { item -> (streamUrlFor(item, wanted) as? DebridResult.Success)?.let { return it.value } }
 
         var delivered = false
+        val refusals = mutableListOf<String>()
         try {
             for ((provider, key) in keys.filter { serviceFor(it.first).supportsAddMagnet }) {
                 onStatus("Sending the torrent to ${provider.displayName}", null)
@@ -502,6 +507,7 @@ class DebridManager @Inject constructor(
                 val added = guarded { serviceFor(provider).addMagnet(key, magnet) }
                 if (added is DebridResult.Failure) {
                     Log.w(TAG, "${provider.displayName} did not take the magnet: ${added.message}")
+                    refusals += debridRefusal(provider.displayName, added.message)
                     continue
                 }
                 // Accepted by the service: it is at 0% until the library reports otherwise.
@@ -512,8 +518,10 @@ class DebridManager @Inject constructor(
                     onStatus("${provider.displayName} is downloading this", percent)
                 }
                 delivered = url != null
+                if (url == null) onFailure("${provider.displayName} accepted it but didn't deliver a playable file in time")
                 return url
             }
+            onFailure(refusals.joinToString("; ").ifEmpty { "No connected service accepts torrents" })
             return null
         } finally {
             settleInFlight(infoHash, delivered)
@@ -588,9 +596,9 @@ class DebridManager @Inject constructor(
             val library = when (val result = progressLibrary()) {
                 is DebridResult.Success -> result.value
                 is DebridResult.Failure -> {
-                    // The shared poller enforces the provider cooldown; a 429 is not
-                    // evidence that this torrent failed. Stay within the existing deadline.
-                    if (result.httpStatus != 429) return null
+                    // A rate limit, outage or dropped connection says nothing about this
+                    // torrent: stay within the existing deadline. Only a refused key ends it.
+                    if (isFatalPollFailure(result.httpStatus)) return null
                     val remaining = deadline - System.currentTimeMillis()
                     if (remaining <= 0L) break
                     delay(minOf(DEBRID_PROGRESS_POLL_MS, remaining))
@@ -643,6 +651,13 @@ class DebridManager @Inject constructor(
         return null
     }
 }
+
+/** True when polling again cannot succeed: the service rejected the credentials. */
+internal fun isFatalPollFailure(httpStatus: Int?): Boolean = httpStatus == 401 || httpStatus == 403
+
+/** "Service: why", on one short line, from a provider's failure [message]. */
+internal fun debridRefusal(service: String, message: String): String =
+    "$service: ${message.replace(Regex("\\s+"), " ").trim().take(120)}"
 
 /** The lowercase info hash of [magnet], or null when it carries none. */
 internal fun magnetInfoHash(magnet: String): String? =

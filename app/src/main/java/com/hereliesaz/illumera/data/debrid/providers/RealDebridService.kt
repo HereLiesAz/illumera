@@ -106,7 +106,7 @@ open class RealDebridService @Inject constructor(private val http: DebridHttp) :
             when (info?.str("status")) {
                 "waiting_files_selection" -> {
                     return when (val r = http.post(
-                        "$base/torrents/selectFiles/$added", auth(apiKey), form = mapOf("files" to "all")
+                        "$base/torrents/selectFiles/$added", auth(apiKey), form = mapOf("files" to videoSelection(info))
                     )) {
                         is DebridResult.Success -> DebridResult.Success(Unit)
                         is DebridResult.Failure -> r
@@ -120,6 +120,18 @@ open class RealDebridService @Inject constructor(private val http: DebridHttp) :
         }
         return DebridResult.Failure("${provider.displayName} took too long to read this torrent")
     }
+
+    /**
+     * The ids of the videos in a torrent's [info]. Selecting non-video files alongside them can
+     * make the service hand back one unplayable archive. "all" when no video is recognised.
+     */
+    private fun videoSelection(info: com.google.gson.JsonObject): String =
+        info.get("files")?.asArrayOrNull()
+            ?.mapNotNull { it.asObjectOrNull() }
+            ?.filter { isVideoFilename(it.str("path") ?: "") }
+            ?.mapNotNull { it.str("id") }
+            ?.joinToString(",")
+            ?.ifEmpty { null } ?: "all"
 
     override suspend fun getStreamUrl(
         apiKey: String,
