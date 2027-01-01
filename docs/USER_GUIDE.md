@@ -85,7 +85,7 @@ Choose which repositories appear, and add your own, under **Settings → Integra
 ## When something goes wrong
 
 - **A source will not play:** use **Next source**, or pick another from **More sources**.
-- **"Your debrid service couldn't deliver this torrent":** the text in brackets says why. A download that is only slow reads "Debrid hasn't finished this one yet". Sources are tried in list order ("Sort By", after filters and language), and Settings can reset the smart source selection history. The next source is tried automatically.
+- **"Your debrid service couldn't deliver this torrent":** the text in brackets says why. A download that is only slow reads "Debrid hasn't finished this one yet". Sources are tried in list order ("Sort By", after filters and language), Automatic play tries torrents your debrid account already holds complete first, and never returns by itself to a source you switched away from, and Settings can reset the smart source selection history. The next source is tried automatically.
 - **Nothing shows up:** check that the addons you expect are installed and enabled under **Add-ons → Installed**.
 - **Buttons or text look wrong:** tell us what you saw; a photo of the screen helps.
 

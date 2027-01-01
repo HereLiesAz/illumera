@@ -1,5 +1,6 @@
 package com.hereliesaz.illumera.ui.playback
 
+import com.hereliesaz.illumera.data.debrid.readyFirst
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -542,6 +543,9 @@ class PlaybackSessionViewModel @Inject constructor(
 
     private val debridAttempts = mutableListOf<DebridAttempt>()
 
+    /** Sources the viewer switched away from: never loaded again without being picked. */
+    private val viewerLeft = mutableListOf<Stream>()
+
     /**
      * Every torrent source this playback has sent to debrid, in order, for the loading overlay.
      * Unlike [debridAttempts] it keeps the ones the viewer moved on from: it is a record, not a
@@ -569,6 +573,7 @@ class PlaybackSessionViewModel @Inject constructor(
         debridAttempts.clear()
         debridSources = emptyList()
         heldReady = null
+        viewerLeft.clear()
     }
 
     /**
@@ -651,8 +656,21 @@ class PlaybackSessionViewModel @Inject constructor(
      */
     private fun abandonDebridSource(stream: Stream?) {
         stream ?: return
+        viewerLeft += stream
         debridAttempts.removeAll { it.stream === stream || (it.infoHash != null && it.infoHash == stream.infoHash) }
         if (heldReady?.first?.let { it in debridAttempts } == false) heldReady = null
+    }
+
+    /**
+     * The viewer picked another source. Leaving a video that was on screen means nothing sent
+     * to debrid earlier may take over from their pick.
+     */
+    private fun leaveForViewerPick() {
+        abandonDebridSource(currentStream)
+        if (selectedVideoUrl.isNotBlank()) {
+            debridAttempts.clear()
+            heldReady = null
+        }
     }
 
     /** Plays the held debrid source. Returns false when none is held. */
@@ -986,7 +1004,10 @@ class PlaybackSessionViewModel @Inject constructor(
                 // Priority 3: First playable (autoplay or autoSelectSource)
                 val adaptive = profile?.sourceSortingEnabled == true && (autoplay || autoSelect) &&
                     streamSortingService.hasStartupHistory()
-                val streamToPlay = (if (adaptive) streams.firstOrNull(::isPlayable) else null)
+                val ready = if (autoplay || autoSelect) debridManager.readyHashes() else emptySet()
+                val held = streams.firstOrNull { it.infoHash?.lowercase() in ready && isPlayable(it) }
+                val streamToPlay = held
+                    ?: (if (adaptive) streams.firstOrNull(::isPlayable) else null)
                     ?: bingeMatch?.takeIf { resolvePlayableSourceUrl(it) != null }
                     ?: preferred?.takeIf { resolvePlayableSourceUrl(it) != null }
                     ?: if (autoplay || autoSelect) {
@@ -1180,7 +1201,10 @@ class PlaybackSessionViewModel @Inject constructor(
                 // Priority 2: Auto-select first available (only when autoSelectSource is on)
                 val adaptive = profile?.sourceSortingEnabled == true && (autoplay || autoSelect) &&
                     streamSortingService.hasStartupHistory()
-                val streamToPlay = (if (adaptive) streams.firstOrNull(::isPlayable) else null)
+                val ready = if (autoplay || autoSelect) debridManager.readyHashes() else emptySet()
+                val held = streams.firstOrNull { it.infoHash?.lowercase() in ready && isPlayable(it) }
+                val streamToPlay = held
+                    ?: (if (adaptive) streams.firstOrNull(::isPlayable) else null)
                     ?: bingeMatch
                     ?: if (autoSelect) streams.firstOrNull(::isPlayable) else null
                 val epUrl = streamToPlay?.let(::resolvePlayableSourceUrl)
@@ -1325,7 +1349,7 @@ class PlaybackSessionViewModel @Inject constructor(
         // The viewer's pick outranks an auto-advance still pending for the source they left.
         fallbackJob?.cancel()
         fallbackJob = null
-        if (target != null && target !== currentStream) abandonDebridSource(currentStream)
+        if (target != null && target !== currentStream) leaveForViewerPick()
         target?.let { currentStream = it }
         startTorrent(
             magnetUrl, fileIdx, fileName,
@@ -1347,7 +1371,7 @@ class PlaybackSessionViewModel @Inject constructor(
             ?.firstOrNull { playerSourceId(it) == sourceId }
             ?: return
         if (stream === currentStream) return
-        abandonDebridSource(currentStream)
+        leaveForViewerPick()
         currentStream = stream
         val sourceUrl = resolvePlayableSourceUrl(stream) ?: return
         // Unconditional: a streaming torrent has already cleared its progress.
@@ -1434,7 +1458,10 @@ class PlaybackSessionViewModel @Inject constructor(
         // If currentIndex is -1 (stream not found), drop(0) would wrap back
         // to the first candidate and loop forever. Guard: no stream found = no fallback.
         val nextStream = if (currentIndex < 0) null
-        else candidates.drop(currentIndex + 1).firstOrNull(::isPlayable)
+        else candidates.drop(currentIndex + 1)
+            .filterNot { next -> viewerLeft.any { it === next } }
+            .readyFirst(debridManager.readyHashes())
+            .firstOrNull(::isPlayable)
         if (nextStream == null) {
             // Nothing left to try first, so a ready earlier debrid source goes now.
             if (playHeldDebridSource()) return

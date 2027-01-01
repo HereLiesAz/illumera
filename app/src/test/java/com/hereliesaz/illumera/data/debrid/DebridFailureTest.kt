@@ -27,4 +27,11 @@ class DebridFailureTest {
         assertTrue(isDeadStatus("magnet_error"))
         listOf(null, "downloading", "queued", "magnet_conversion").forEach { assertFalse("$it", isDeadStatus(it)) }
     }
+
+    @Test
+    fun `ready torrents are tried first, otherwise in order`() {
+        val streams = listOf("a", "B", "c").map { com.hereliesaz.illumera.data.model.stremio.Stream(infoHash = it) }
+        assertEquals(listOf("B", "a", "c"), streams.readyFirst(setOf("b")).map { it.infoHash })
+        assertEquals(streams, streams.readyFirst(emptySet()))
+    }
 }

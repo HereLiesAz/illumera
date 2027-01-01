@@ -4,6 +4,9 @@
 
 package com.hereliesaz.illumera.data.debrid
 
+import kotlinx.coroutines.withTimeoutOrNull
+import com.hereliesaz.illumera.crash.AppErrors
+import com.hereliesaz.illumera.data.model.stremio.Stream
 import android.content.Context
 import android.content.SharedPreferences
 import android.util.Log
@@ -68,6 +71,7 @@ class DebridManager @Inject constructor(
         private const val KEY_DISABLED = "disabled"
         // Progress sampling stays wider than the faster UI/network refresh cadence.
         private const val RATE_SAMPLE_MS = 5_000L
+        private const val READY_CHECK_TIMEOUT_MS = 3_000L
         private const val STALL_BAIL_MS = 60_000L
         private val ADD_RETRY_BACKOFF_MS = longArrayOf(2_000L, 5_000L)
         private val READY_STATUSES = setOf(
@@ -169,6 +173,19 @@ class DebridManager @Inject constructor(
             }
         }
         publishSourceStatuses()
+    }
+
+    /** Lowercase info hashes a debrid account already holds complete; these are tried first. */
+    suspend fun readyHashes(): Set<String> {
+        try {
+            withTimeoutOrNull(READY_CHECK_TIMEOUT_MS) { refreshSourceStatuses() }
+        } catch (cancelled: kotlinx.coroutines.CancellationException) {
+            throw cancelled
+        } catch (e: Exception) {
+            // The last known statuses still stand.
+            AppErrors.e("DebridManager", "Reading the debrid library failed", e)
+        }
+        return sourceStatuses.value.filterValues { it.kind == DebridSourceStatus.Kind.READY }.keys
     }
 
     private val progressPoller = DebridProgressPoller()
@@ -685,6 +702,10 @@ class DebridManager @Inject constructor(
 }
 
 private val DEAD_STATUSES = setOf("magnet_error", "error", "virus", "dead")
+
+/** [this] with the torrents in [ready] moved to the front, each group keeping its order. */
+internal fun List<Stream>.readyFirst(ready: Set<String>): List<Stream> =
+    if (ready.isEmpty()) this else sortedBy { it.infoHash?.trim()?.lowercase() !in ready }
 
 /** True when the service has given up on a torrent, as opposed to not being done with it. */
 internal fun isDeadStatus(status: String?): Boolean = status?.lowercase() in DEAD_STATUSES

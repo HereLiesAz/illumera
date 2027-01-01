@@ -1,5 +1,6 @@
 package com.hereliesaz.illumera.ui.details
 
+import com.hereliesaz.illumera.data.debrid.readyFirst
 import android.util.Log
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
@@ -75,7 +76,8 @@ class DetailsViewModel @Inject constructor(
     // Addon `library` event resource (Stremio protocol) for watched/unwatched marks.
     private val addonEvents: AddonEventDispatcher,
     // Pushes local library changes to the Stremio account (null in tests).
-    private val stremioLibrarySyncManager: com.hereliesaz.illumera.data.auth.StremioLibrarySyncManager? = null
+    private val stremioLibrarySyncManager: com.hereliesaz.illumera.data.auth.StremioLibrarySyncManager? = null,
+    private val debridManager: com.hereliesaz.illumera.data.debrid.DebridManager? = null
 ) : ViewModel() {
 
     /**
@@ -939,9 +941,11 @@ class DetailsViewModel @Inject constructor(
         val sourceListDisabled = sourceSelectionStore.isSourceListDisabled(sourceSelectionId)
         val excludedSourceIds = sourceSelectionStore.getExcludedSources(sourceSelectionId)
         // Auto-selection must never pick a source the user excluded (same key as GlassSidebar).
+        // Automatic play tries what debrid already holds first; the list itself keeps its order.
+        val ready = if (autoSelectSource) debridManager?.readyHashes().orEmpty() else emptySet()
         val selectableStreams = streams.filterNot {
             (it.sourceSelectionId ?: it.addonTransportUrl ?: it.url) in excludedSourceIds
-        }
+        }.readyFirst(ready)
 
         // Remembered choices are still available for manual picking. Once automatic
         // ranking has evidence, they no longer override the fastest eligible source.

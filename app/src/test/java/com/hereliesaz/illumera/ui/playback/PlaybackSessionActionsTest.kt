@@ -114,6 +114,7 @@ class PlaybackSessionActionsTest {
         coEvery { subtitleRepository.getSubtitlesForStream(any(), any(), any(), any()) } returns emptyList()
         every { sourceSelectionStore.findPreferredStream(any(), any(), any()) } returns null
         every { debridManager.canRouteTorrents() } returns false
+        coEvery { debridManager.readyHashes() } returns emptySet()
         coEvery { addonRepository.getStreams(any(), any(), any(), any(), any(), any()) } returns emptyList()
     }
 
