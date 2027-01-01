@@ -250,7 +250,7 @@ class DebridManager @Inject constructor(
 
     /** Every library read, wherever it happens, brings every source's status up to date. */
     private suspend fun selectStartedFiles(library: List<DebridItem>) {
-        library.filter { it.infoHash?.lowercase() in started && it.status?.lowercase() == "waiting_files_selection" }
+        awaitingSelection(library, started)
             .forEach { item ->
                 val key = getApiKey(item.provider) ?: return@forEach
                 guarded { DebridResult.Success(serviceFor(item.provider).selectFiles(key, item)) }
@@ -820,3 +820,13 @@ internal fun normalizeFileName(name: String?): String? {
         .replace(Regex("[^a-z0-9]+"), "")
         .takeIf { it.length >= 6 }
 }
+
+/**
+ * Items of [library] still waiting for their files to be chosen, among the [started] hashes.
+ * Not every library item has a hash, and a concurrent set throws on a null lookup.
+ */
+internal fun awaitingSelection(library: List<DebridItem>, started: Set<String>): List<DebridItem> =
+    library.filter { item ->
+        val hash = item.infoHash?.trim()?.lowercase()
+        hash != null && hash in started && item.status?.lowercase() == "waiting_files_selection"
+    }
