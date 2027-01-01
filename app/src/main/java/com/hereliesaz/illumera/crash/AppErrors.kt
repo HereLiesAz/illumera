@@ -61,12 +61,18 @@ internal fun isExpectedTorrentMetadataTimeout(tag: String, message: String): Boo
             message.contains("TorrServer failed to start within")
         )
 
+/** Shown when the wait for a debrid download ends with the download still running. */
+internal const val DEBRID_PENDING_MESSAGE = "Debrid hasn't finished this one yet"
+
 /**
  * The debrid service didn't have, or didn't finish, this torrent. That is the source failing,
  * not the app: the session moves on to the next source (reports #380).
  */
 internal fun isExpectedDebridMiss(tag: String, message: String): Boolean =
-    tag == "LumeraTorrent" && message.contains("Your debrid service couldn't deliver this torrent")
+    tag == "LumeraTorrent" && (
+        message.contains("Your debrid service couldn't deliver this torrent") ||
+            message.contains(DEBRID_PENDING_MESSAGE)
+        )
 
 internal fun isOffline(error: Throwable?): Boolean =
     generateSequence(error) { it.cause.takeIf { cause -> cause !== it } }

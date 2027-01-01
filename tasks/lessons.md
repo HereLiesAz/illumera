@@ -30,3 +30,4 @@
 
 - 2026-12-31: Dependabot can be blocked by transitive packages pinned through build tooling. Upgrade the parent toolchain (Wrangler/Miniflare), then use narrowly scoped same-major overrides for patched `ws`; for the prerender parser, verify the consumer's actual API before overriding `node-html-parser` to a compatible major. Regenerate `package-lock.json` with npm on GitHub Actions and verify `npm ci`, tests, and production build in PR CI.
 - 2027-01-01: Never collapse a debrid failure to a generic message; carry the provider's reason to the screen, and never treat one failed poll (network, 5xx) as a failed torrent.
+- 2027-01-01: The order a source list shows is the order sources are tried; learned speed, size and addon order only break ties. Slow is not failed, and a source being replaced automatically gets no toast or error screen.

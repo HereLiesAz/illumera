@@ -114,6 +114,7 @@ class PlaybackSessionActionsTest {
         coEvery { subtitleRepository.getSubtitlesForStream(any(), any(), any(), any()) } returns emptyList()
         every { sourceSelectionStore.findPreferredStream(any(), any(), any()) } returns null
         every { debridManager.canRouteTorrents() } returns false
+        coEvery { debridManager.readyHashes() } returns emptySet()
         coEvery { addonRepository.getStreams(any(), any(), any(), any(), any(), any()) } returns emptyList()
     }
 
@@ -947,10 +948,12 @@ class PlaybackSessionActionsTest {
         vm.startTorrent("magnet:?xt=urn:btih:${"b".repeat(40)}", 0, "e1.mkv", onError = { errors += it })
         runCurrent()
         assertTrue(launcher.starts.isEmpty())
-        assertEquals(1, errors.size)
+        assertTrue(errors.isEmpty())
         assertTrue(vm.torrentProgress?.sourceError == true)
         // The player must move on to the next source even with auto-fallback off.
         assertTrue(vm.torrentProgress?.forceFallback == true)
+        // Nothing on screen reads as an error while the next source is tried.
+        assertEquals("Trying the next source", vm.torrentProgress?.status)
     }
 
     @Test
@@ -1217,7 +1220,8 @@ class PlaybackSessionActionsTest {
         vm.startTorrent(vpnMagnet, 0, "e1.mkv", onError = { errors += it })
         runCurrent()
         assertTrue(launcher.starts.isEmpty())
-        assertEquals(1, errors.size)
+        // Moving on by itself: no error is shown for the source being replaced.
+        assertTrue(errors.isEmpty())
         coVerify { debridManager.resolveMagnet(any(), any(), DEBRID_RESOLVE_WAIT_SECONDS, any(), any()) }
     }
 }

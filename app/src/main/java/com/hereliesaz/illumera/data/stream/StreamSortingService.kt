@@ -86,9 +86,9 @@ class StreamSortingService private constructor(
 
     /**
      * The order a source list is shown in: filter and language tiers, then the viewer's "Sort By"
-     * and "Then By". Size target, minimum seeds, addon order and learned startup speed only choose
-     * which source gets played ([sortAndFilter]); here they merely settle exact ties, because the
-     * sort is stable. Streams never ranked keep their place at the end.
+     * and "Then By". It is also the order [sortAndFilter] plays them in: size target,
+     * addon order and learned startup speed only settle exact ties, which this stable
+     * sort keeps. Streams never ranked keep their place at the end.
      */
     fun displayOrder(streams: List<Stream>): List<Stream> {
         val keys = streams.map { it to displayKeys[it] }
@@ -102,6 +102,9 @@ class StreamSortingService private constructor(
         }
         return keys.sortedWith(comparator).map { it.first }
     }
+
+    /** Forgets everything learned about how quickly sources start ("smart source selection"). */
+    fun resetStartupHistory() = startupRanking.clear()
 
     /** Without recent evidence, keep the established source preference order. */
     fun hasStartupHistory(): Boolean = startupRanking.predictor() != null
@@ -141,7 +144,9 @@ class StreamSortingService private constructor(
                 skipSeedless && info.seeds == 0,
                 !matchesAudioLanguageRequirement(stream, profile),
                 maxSizeGb > 0 && (info.sizeBytes ?: 0L) > maxSizeBytes,
-                excludedFormats.isNotEmpty() && excludedFormats.intersect(info.formats).isNotEmpty()
+                excludedFormats.isNotEmpty() && excludedFormats.intersect(info.formats).isNotEmpty(),
+                // Unknown is not seedless; absence of a metric must not be treated as failure.
+                minimumSeeds > 0 && (info.seeds ?: minimumSeeds) < minimumSeeds
             ).count { it }
         }
 
@@ -149,10 +154,7 @@ class StreamSortingService private constructor(
         // but never the viewer's filter and language preference tiers.
         val predict = startupRanking.predictor()
         val network = if (predict != null) environment() else emptySet()
-        val fits = streams.associateWith { stream ->
-            val seeds = parsed.getValue(stream).seeds
-            misses[stream] == 0 && (minimumSeeds <= 0 || seeds == null || seeds >= minimumSeeds)
-        }
+        val fits = streams.associateWith { misses[it] == 0 }
         val startupCosts = if (predict == null) emptyMap() else streams.filter { fits.getValue(it) }.associateWith {
             predict(StartupRanking.features(it, parsed.getValue(it), network))
         }
@@ -165,14 +167,15 @@ class StreamSortingService private constructor(
             .sortedWith(
                 compareBy<Stream> { misses[it] ?: 0 }
                     .thenBy { language(it) }
+                    // "Sort By" then "Then By": the order the list shows is the order tried.
+                    // Everything below only settles exact ties between them.
+                    .then(sortKeys.map { sortComparatorFor(it, parsed) }.reduce { a, b -> a.then(b) })
                     // With learning in play, sources that fit go ahead of those it may not see.
                     .thenBy { predict != null && !fits.getValue(it) }
                     .thenBy { startupCosts[it] ?: 0.0 }
                     .then(buildComparator(
                     addonSortOrders = addonSortOrders,
-                    orderedKeys = sortKeys,
                     preferredSizeBytes = preferredSizeBytes,
-                    minimumSeeds = minimumSeeds,
                     parsed = parsed
                 ))
             )
@@ -419,28 +422,12 @@ class StreamSortingService private constructor(
 
     private fun buildComparator(
         addonSortOrders: Map<String, Int>,
-        orderedKeys: List<String>,
         preferredSizeBytes: Long,
-        minimumSeeds: Int,
         parsed: Map<Stream, ParsedStreamInfo>
     ): Comparator<Stream> {
-        // Minimum seeds comes first: a source short of it is less likely to play at all.
-        var comparator = compareBy<Stream> { stream ->
-            if (minimumSeeds <= 0) 0
-            else {
-                val seeds = parsed[stream]?.seeds
-                when {
-                    // Unknown is not seedless; absence of a metric must not be treated as failure.
-                    seeds == null -> 0
-                    seeds >= minimumSeeds -> 0
-                    else -> minimumSeeds - seeds
-                }
-            }
-        }
-
         // Closeness to the preferred size, in quarter-target bands. Exact byte distance would
-        // never tie, so it would decide the whole order and hide seeds, addon order and quality.
-        comparator = comparator.thenBy { stream ->
+        // never tie, so it would decide the whole order and hide addon order.
+        var comparator = compareBy<Stream> { stream ->
             if (preferredSizeBytes <= 0L) 0L
             else parsed[stream]?.sizeBytes
                 ?.let { abs(it - preferredSizeBytes) / (preferredSizeBytes / SIZE_BANDS_PER_TARGET).coerceAtLeast(1L) }
@@ -449,9 +436,6 @@ class StreamSortingService private constructor(
 
         comparator = comparator.thenBy { addonSortOrders[it.addonTransportUrl] ?: Int.MAX_VALUE }
 
-        orderedKeys.forEach { key ->
-            comparator = comparator.then(sortComparatorFor(key, parsed))
-        }
         return comparator
     }
 

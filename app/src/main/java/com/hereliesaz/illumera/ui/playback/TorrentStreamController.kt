@@ -93,6 +93,15 @@ class TorrentStreamController internal constructor(
     /** The running torrent's progress, or null when no torrent is starting or streaming. */
     var progress by mutableStateOf<TorrentProgress?>(null)
 
+    /** The last debrid miss, unannounced while another source was still to be tried. */
+    private var lastMiss: String? = null
+
+    /** Says why nothing played, once no source is left. */
+    fun announceLastMiss() {
+        lastMiss?.let(notify)
+        lastMiss = null
+    }
+
     // Bumped by every start and by release; callbacks from an older start are dropped.
     private var generation = 0L
     private var installedReady: ((String) -> Unit)? = null
@@ -116,10 +125,18 @@ class TorrentStreamController internal constructor(
         launcher.stop()
         AppErrors.e("LumeraTorrent", "$errorContext: $reason")
         progress = TorrentProgress(
-            status = reason, sourceError = true, attemptId = System.nanoTime(), forceFallback = forceFallback
+            // The loading screen shows this: moving on is not an error to read.
+            status = if (forceFallback) "Trying the next source" else reason,
+            sourceError = true, attemptId = System.nanoTime(), forceFallback = forceFallback
         )
-        notify(reason)
-        onError(reason)
+        // [forceFallback] moves on by itself: a toast or error screen for a source already
+        // being replaced only says "broken" over the one that then plays.
+        if (forceFallback) {
+            lastMiss = reason
+        } else {
+            notify(reason)
+            onError(reason)
+        }
     }
 
     /**
@@ -135,6 +152,7 @@ class TorrentStreamController internal constructor(
         onError: (String) -> Unit = {},
         onReady: (String) -> Unit
     ) {
+        lastMiss = null
         gate.blockReason()?.let { return fail(it, errorContext, onError) }
         val startGeneration = ++generation
         progress = TorrentProgress("Starting torrent")
@@ -177,6 +195,7 @@ class TorrentStreamController internal constructor(
         endWatch?.invoke()
         endWatch = null
         release()
+        lastMiss = null
         progress = null
         launcher.stop()
     }

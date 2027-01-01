@@ -4,6 +4,9 @@
 
 package com.hereliesaz.illumera.data.debrid
 
+import kotlinx.coroutines.withTimeoutOrNull
+import com.hereliesaz.illumera.crash.AppErrors
+import com.hereliesaz.illumera.data.model.stremio.Stream
 import android.content.Context
 import android.content.SharedPreferences
 import android.util.Log
@@ -68,7 +71,9 @@ class DebridManager @Inject constructor(
         private const val KEY_DISABLED = "disabled"
         // Progress sampling stays wider than the faster UI/network refresh cadence.
         private const val RATE_SAMPLE_MS = 5_000L
+        private const val READY_CHECK_TIMEOUT_MS = 3_000L
         private const val STALL_BAIL_MS = 60_000L
+        private val ADD_RETRY_BACKOFF_MS = longArrayOf(2_000L, 5_000L)
         private val READY_STATUSES = setOf(
             "downloaded", "ready", "finished", "completed", "cached", "seeding", "available"
         )
@@ -168,6 +173,19 @@ class DebridManager @Inject constructor(
             }
         }
         publishSourceStatuses()
+    }
+
+    /** Lowercase info hashes a debrid account already holds complete; these are tried first. */
+    suspend fun readyHashes(): Set<String> {
+        try {
+            withTimeoutOrNull(READY_CHECK_TIMEOUT_MS) { refreshSourceStatuses() }
+        } catch (cancelled: kotlinx.coroutines.CancellationException) {
+            throw cancelled
+        } catch (e: Exception) {
+            // The last known statuses still stand.
+            AppErrors.e("DebridManager", "Reading the debrid library failed", e)
+        }
+        return sourceStatuses.value.filterValues { it.kind == DebridSourceStatus.Kind.READY }.keys
     }
 
     private val progressPoller = DebridProgressPoller()
@@ -475,15 +493,15 @@ class DebridManager @Inject constructor(
      * The first service that accepts the magnet is the one used; services that can't add
      * magnets are skipped.
      *
-     * A null return is explained through [onFailure]: why each service refused, or that the
-     * accepting one never delivered.
+     * A null return is explained through [onFailure]: why each service refused, or, with
+     * `pending`, that one has the torrent and is still downloading it.
      */
     suspend fun resolveMagnet(
         magnet: String,
         wanted: WantedFile,
         maxWaitSeconds: Int,
         onStatus: (status: String, percent: Int?) -> Unit = { _, _ -> },
-        onFailure: (reason: String) -> Unit = {}
+        onFailure: (reason: String, pending: Boolean) -> Unit = { _, _ -> }
     ): String? {
         val keys = connectedKeys()
         if (keys.isEmpty()) return null
@@ -491,20 +509,24 @@ class DebridManager @Inject constructor(
 
         onStatus("Checking ${keys.first().first.displayName}", null)
         // Already in the account (a repeat watch, or a transfer finished earlier): no re-add.
-        (progressLibrary() as? DebridResult.Success)?.value
+        val held = (progressLibrary() as? DebridResult.Success)?.value
             ?.also(::applyLibrary)
-            ?.firstOrNull { item ->
-                infoHash != null && item.infoHash?.lowercase()?.contains(infoHash) == true && isReady(item)
-            }
+            ?.filter { infoHash != null && it.infoHash?.lowercase()?.contains(infoHash) == true }
+            .orEmpty()
+        held.firstOrNull(::isReady)
             ?.let { item -> (streamUrlFor(item, wanted) as? DebridResult.Success)?.let { return it.value } }
+        // Still downloading from an earlier try: wait on that one instead of sending it again.
+        val underway = held.firstOrNull { !isReady(it) && !isDeadStatus(it.status) }?.provider
 
         var delivered = false
         val refusals = mutableListOf<String>()
         try {
             for ((provider, key) in keys.filter { serviceFor(it.first).supportsAddMagnet }) {
+                if (underway != null && underway != provider) continue
                 onStatus("Sending the torrent to ${provider.displayName}", null)
                 setInFlight(infoHash, DebridSourceStatus(DebridSourceStatus.Kind.ADDING))
-                val added = guarded { serviceFor(provider).addMagnet(key, magnet) }
+                val added = if (underway == provider) DebridResult.Success(Unit)
+                else addWithRetry(provider, key, magnet)
                 if (added is DebridResult.Failure) {
                     Log.w(TAG, "${provider.displayName} did not take the magnet: ${added.message}")
                     refusals += debridRefusal(provider.displayName, added.message)
@@ -518,14 +540,35 @@ class DebridManager @Inject constructor(
                     onStatus("${provider.displayName} is downloading this", percent)
                 }
                 delivered = url != null
-                if (url == null) onFailure("${provider.displayName} accepted it but didn't deliver a playable file in time")
+                if (url == null) {
+                    val item = (progressLibrary() as? DebridResult.Success)?.value
+                        ?.firstOrNull { infoHash != null && it.infoHash?.lowercase()?.contains(infoHash) == true }
+                    val pending = item != null && !isReady(item) && !isDeadStatus(item.status)
+                    onFailure(
+                        if (pending) "${provider.displayName} is still downloading it"
+                        else "${provider.displayName} could not produce a playable file",
+                        pending
+                    )
+                }
                 return url
             }
-            onFailure(refusals.joinToString("; ").ifEmpty { "No connected service accepts torrents" })
+            onFailure(refusals.joinToString("; ").ifEmpty { "No connected service accepts torrents" }, false)
             return null
         } finally {
             settleInFlight(infoHash, delivered)
         }
+    }
+
+    /** A rate limit or server error is the service's bad moment: ask again before giving up. */
+    private suspend fun addWithRetry(provider: DebridProvider, key: String, magnet: String): DebridResult<Unit> {
+        var result = guarded { serviceFor(provider).addMagnet(key, magnet) }
+        for (backoffMs in ADD_RETRY_BACKOFF_MS) {
+            val status = (result as? DebridResult.Failure)?.httpStatus ?: break
+            if (status != 429 && status < 500) break
+            delay(backoffMs)
+            result = guarded { serviceFor(provider).addMagnet(key, magnet) }
+        }
+        return result
     }
 
     /**
@@ -612,6 +655,12 @@ class DebridManager @Inject constructor(
             }
 
             if (item != null) {
+                if (isDeadStatus(item.status)) return null
+                if (item.status?.lowercase() == "waiting_files_selection") {
+                    getApiKey(item.provider)?.let { key ->
+                        guarded { DebridResult.Success(serviceFor(item.provider).selectFiles(key, item)) }
+                    }
+                }
                 val progress = item.progress?.coerceIn(0, 100)
                 val status = item.status?.lowercase().orEmpty()
                 val ready = progress == 100 || status in READY_STATUSES
@@ -651,6 +700,15 @@ class DebridManager @Inject constructor(
         return null
     }
 }
+
+private val DEAD_STATUSES = setOf("magnet_error", "error", "virus", "dead")
+
+/** [this] with the torrents in [ready] moved to the front, each group keeping its order. */
+internal fun List<Stream>.readyFirst(ready: Set<String>): List<Stream> =
+    if (ready.isEmpty()) this else sortedBy { it.infoHash?.trim()?.lowercase() !in ready }
+
+/** True when the service has given up on a torrent, as opposed to not being done with it. */
+internal fun isDeadStatus(status: String?): Boolean = status?.lowercase() in DEAD_STATUSES
 
 /** True when polling again cannot succeed: the service rejected the credentials. */
 internal fun isFatalPollFailure(httpStatus: Int?): Boolean = httpStatus == 401 || httpStatus == 403

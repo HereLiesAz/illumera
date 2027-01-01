@@ -14,8 +14,17 @@ class SettingsViewModel @Inject constructor(
     private val profileMutationCoordinator: ProfileMutationCoordinator,
     private val personalRowPrefs: com.hereliesaz.illumera.data.recommend.PersonalRowPrefs,
     private val torrentVpnGuard: com.hereliesaz.illumera.data.torrent.TorrentVpnGuard,
-    private val playerInfoPreference: com.hereliesaz.illumera.data.player.PlayerInfoPreference
+    private val playerInfoPreference: com.hereliesaz.illumera.data.player.PlayerInfoPreference,
+    private val streamSortingService: com.hereliesaz.illumera.data.stream.StreamSortingService
 ) : ViewModel() {
+
+    private val _sourceHistoryReset = kotlinx.coroutines.flow.MutableStateFlow(false)
+    /** True once the learned source history has been cleared on this visit. */
+    val sourceHistoryReset: kotlinx.coroutines.flow.StateFlow<Boolean> = _sourceHistoryReset
+    fun resetSourceHistory() {
+        streamSortingService.resetStartupHistory()
+        _sourceHistoryReset.value = true
+    }
 
     /** The player's info panel toggle (also on the player's last button): one setting for every video. */
     val playerInfoEnabled = playerInfoPreference.enabled

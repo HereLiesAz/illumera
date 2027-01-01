@@ -2068,6 +2068,16 @@ fun SourcePreferencesSettings(
                 }
             }
 
+            Spacer(Modifier.height(8.dp))
+            val historyReset by viewModel.sourceHistoryReset.collectAsState()
+            SettingLanguageRow(
+                label = "Reset smart source selection history",
+                currentDisplayName = if (historyReset) "Cleared" else "Reset",
+                isSet = historyReset,
+                onClick = { viewModel.resetSourceHistory() },
+                onBack = onGoBack
+            )
+
             Spacer(Modifier.height(15.dp))
             Box(modifier = Modifier.fillMaxWidth().height(1.dp).background(MaterialTheme.colorScheme.onBackground.copy(0.1f)))
             Spacer(Modifier.height(15.dp))

@@ -99,9 +99,11 @@ open class RealDebridService @Inject constructor(private val http: DebridHttp) :
             is DebridResult.Failure -> return result
         }
         // A new magnet converts first; the file choice opens once it is "waiting_files_selection".
+        // From here the service has the magnet: being slow is not a refusal.
         repeat(10) {
             val result = http.get("$base/torrents/info/$added", auth(apiKey))
-            if (result is DebridResult.Failure && result.httpStatus == 429) return result
+            // Rate limited: the wait for the download selects the files later.
+            if (result is DebridResult.Failure && result.httpStatus == 429) return DebridResult.Success(Unit)
             val info = (result as? DebridResult.Success)?.value?.asObjectOrNull()
             when (info?.str("status")) {
                 "waiting_files_selection" -> {
@@ -118,7 +120,14 @@ open class RealDebridService @Inject constructor(private val http: DebridHttp) :
             }
             kotlinx.coroutines.delay(1_000)
         }
-        return DebridResult.Failure("${provider.displayName} took too long to read this torrent")
+        return DebridResult.Success(Unit)
+    }
+
+    override suspend fun selectFiles(apiKey: String, item: DebridItem) {
+        val info = (http.get("$base/torrents/info/${item.id}", auth(apiKey)) as? DebridResult.Success)
+            ?.value?.asObjectOrNull() ?: return
+        if (info.str("status") != "waiting_files_selection") return
+        http.post("$base/torrents/selectFiles/${item.id}", auth(apiKey), form = mapOf("files" to videoSelection(info)))
     }
 
     /**
