@@ -545,6 +545,7 @@ private class BrowserRequest(val url: String, val onAddonLink: ((String) -> Unit
 
 @AndroidEntryPoint
 class MainActivity : ComponentActivity(), com.hereliesaz.illumera.ui.browser.InAppBrowserHost {
+    @Inject lateinit var deviceDownloads: com.hereliesaz.illumera.data.torrent.DeviceDownloads
     @Inject lateinit var downloaderModePreference: com.hereliesaz.illumera.data.debrid.DownloaderModePreference
     @Inject
     lateinit var webPageVideoResolver: com.hereliesaz.illumera.data.web.WebPageVideoResolver
@@ -754,14 +755,19 @@ class MainActivity : ComponentActivity(), com.hereliesaz.illumera.ui.browser.InA
             val debridStatuses by session.debridStatuses.collectAsStateWithLifecycle()
             val removedTorrents by session.removedTorrents.collectAsStateWithLifecycle()
             val downloaderMode by downloaderModePreference.enabled.collectAsStateWithLifecycle()
+            val onDevice by deviceDownloads.items.collectAsStateWithLifecycle()
             val pickedDownloads = remember { androidx.compose.runtime.mutableStateListOf<String>() }
-            val downloadActions = remember(removedTorrents, downloaderMode, debridStatuses.isEmpty()) {
+            val downloadActions = remember(removedTorrents, downloaderMode, debridStatuses.isEmpty(), onDevice) {
+                val usesDebrid = session.canDownloadTorrents()
                 com.hereliesaz.illumera.ui.components.DownloadActions(
                     downloaderMode = downloaderMode,
-                    canDownload = session.canDownloadTorrents(),
+                    canDownload = true,
+                    usesDebrid = usesDebrid,
+                    onDevice = onDevice,
+                    onPause = { deviceDownloads.pause(it) },
                     removed = removedTorrents,
-                    onStart = session::startDownload,
-                    onRemove = session::removeDownload,
+                    onStart = { if (usesDebrid) session.startDownload(it) else deviceDownloads.start(it) },
+                    onRemove = { if (usesDebrid) session.removeDownload(it) else deviceDownloads.remove(it) },
                     picked = pickedDownloads
                 )
             }

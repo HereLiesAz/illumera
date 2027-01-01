@@ -20,6 +20,7 @@ import javax.inject.Inject
 class TorrentService : Service() {
 
     @Inject lateinit var engine: TorrServerEngine
+    @Inject lateinit var downloads: DeviceDownloads
 
     private val job = SupervisorJob()
     private val scope = CoroutineScope(Dispatchers.IO + job)
@@ -78,7 +79,8 @@ class TorrentService : Service() {
         currentAttemptId = startupAttemptId
         try {
             startForegroundService()
-            startDownload(magnetLink, fileIdx, fileName)
+            val local = downloads.finishedFile(magnetLink, fileIdx, fileName)
+            if (local != null) playFinished(local) else startDownload(magnetLink, fileIdx, fileName)
         } catch (e: Exception) {
             com.hereliesaz.illumera.crash.AppErrors.e(TAG, "Critical error starting service: ${e.message}")
             scope.launch(Dispatchers.Main) {
@@ -115,6 +117,19 @@ class TorrentService : Service() {
             startForeground(1, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
         } else {
             startForeground(1, notification)
+        }
+    }
+
+    /** A finished download needs no engine and no peers. */
+    private fun playFinished(file: java.io.File) {
+        downloadJob?.cancel()
+        val generation = callbackGeneration
+        ownedCallbackGeneration = generation
+        val attemptId = currentAttemptId
+        downloadJob = scope.launch(Dispatchers.Main) {
+            if (attemptId != currentAttemptId || generation != callbackGeneration) return@launch
+            onStreamProgress?.invoke(null)
+            onStreamReady?.invoke(android.net.Uri.fromFile(file).toString())
         }
     }
 
@@ -247,8 +262,6 @@ class TorrentService : Service() {
         }
     }
 
-    private val videoExtensions = setOf("mkv", "mp4", "avi", "webm", "ts", "m4v", "mov", "wmv", "flv")
-
     private suspend fun resolveFileIndex(magnet: String, hintIdx: Int, hintName: String = ""): Int {
         // Slow swarms can take well over 15s to deliver metadata.
         val deadline = System.currentTimeMillis() + 45_000L
@@ -259,48 +272,7 @@ class TorrentService : Service() {
                     Log.d(TAG, "File list (${files.size} files), hintIdx=$hintIdx, hintName=$hintName:")
                     files.forEach { f -> Log.d(TAG, "  id=${f.id} path=${f.path} size=${f.length / 1024 / 1024}MB") }
                 }
-                val videoFiles = files.filter { f ->
-                    val ext = f.path.substringAfterLast('.', "").lowercase()
-                    ext in videoExtensions
-                }
-                // Strategy 0: match by filename from behaviorHints (most reliable —
-                // immune to TorrServer reordering files alphabetically)
-                if (hintName.isNotEmpty()) {
-                    val byName = videoFiles.firstOrNull {
-                        it.path.endsWith(hintName, ignoreCase = true) ||
-                        it.path.substringAfterLast('/').equals(hintName, ignoreCase = true)
-                    }
-                    if (byName != null) {
-                        if (BuildConfig.DEBUG) Log.d(TAG, "Using filename hint: ${byName.path} (id=${byName.id})")
-                        return byName.id
-                    }
-                    if (BuildConfig.DEBUG) Log.d(TAG, "Filename hint '$hintName' not found in file list")
-                }
-                // If addon provided a specific file index (0-based torrent index), use it
-                // TorrServer IDs are 1-based, so fileIdx N = TorrServer id N+1
-                if (hintIdx >= 0) {
-                    // Strategy 1: match by ID offset
-                    val byId = videoFiles.firstOrNull { it.id == hintIdx + 1 }
-                    if (byId != null) {
-                        if (BuildConfig.DEBUG) Log.d(TAG, "Using addon hint (by id): ${byId.path} (id=${byId.id})")
-                        return byId.id
-                    }
-                    // Strategy 2: positional index into full file list
-                    if (hintIdx < files.size) {
-                        val byPos = files[hintIdx]
-                        val ext = byPos.path.substringAfterLast('.', "").lowercase()
-                        if (ext in videoExtensions) {
-                            if (BuildConfig.DEBUG) Log.d(TAG, "Using addon hint (by pos): ${byPos.path} (id=${byPos.id})")
-                            return byPos.id
-                        }
-                    }
-                    if (BuildConfig.DEBUG) Log.w(TAG, "Hint idx=$hintIdx not resolved, falling back to largest")
-                }
-                // Fallback: pick largest video file
-                val target = videoFiles.maxByOrNull { it.length }
-                    ?: files.maxByOrNull { it.length }!!
-                if (BuildConfig.DEBUG) Log.d(TAG, "Resolved file: ${target.path} (${target.length / 1024 / 1024} MB, id=${target.id})")
-                return target.id
+                return pickTorrentFile(files, hintIdx, hintName)!!.id
             }
             delay(500)
         }
@@ -323,6 +295,7 @@ class TorrentService : Service() {
         failureStopJob?.cancel()
         failureStopJob = null
         downloadJob?.cancel()
+        downloads.playbackEnded()
         val magnetToClean = currentMagnet
         currentMagnet = null
         // Only touch the shared callbacks while they still belong to this instance: a

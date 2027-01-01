@@ -539,9 +539,27 @@ fun PlaybackSettings(
             val downloaderOn by viewModel.downloaderModeEnabled.collectAsState()
             SettingToggleRow(
                 label = "Downloader Mode",
-                subtitle = "Start downloads from the sources list; the first ready one plays while the list is open. Needs a debrid service",
+                subtitle = "Start downloads from the sources list; the first ready one plays while the list is open",
                 isChecked = downloaderOn,
                 onCheckedChange = { viewModel.setDownloaderModeEnabled(it) },
+                onBack = onGoBack
+            )
+
+            val keepDownloads by viewModel.keepDownloads.collectAsState()
+            SettingToggleRow(
+                label = "Keep Downloads After Watching",
+                subtitle = "For downloads to this device. Off deletes one once you have watched it",
+                isChecked = keepDownloads,
+                onCheckedChange = { viewModel.setKeepDownloads(it) },
+                onBack = onGoBack
+            )
+
+            val pauseOthers by viewModel.pauseOtherDownloads.collectAsState()
+            SettingToggleRow(
+                label = "Pause Other Downloads While Playing",
+                subtitle = "When one download starts playing, pause the rest",
+                isChecked = pauseOthers,
+                onCheckedChange = { viewModel.setPauseOtherDownloads(it) },
                 onBack = onGoBack
             )
 

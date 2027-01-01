@@ -58,6 +58,11 @@
             android:exported="false" />
 
         <service
+            android:name=".data.torrent.DeviceDownloadService"
+            android:foregroundServiceType="dataSync"
+            android:exported="false" />
+
+        <service
             android:name=".data.sync.LibraryRefreshService"
             android:foregroundServiceType="dataSync"
             android:exported="false" />

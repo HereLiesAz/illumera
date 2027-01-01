@@ -26,7 +26,25 @@ class DownloaderModePreference internal constructor(private val prefs: SharedPre
         prefs.edit().putBoolean(KEY_ENABLED, value).apply()
     }
 
+    private val _keep = MutableStateFlow(prefs.getBoolean(KEY_KEEP, true))
+    val keepAfterWatching: StateFlow<Boolean> = _keep.asStateFlow()
+
+    fun setKeepAfterWatching(value: Boolean) {
+        _keep.value = value
+        prefs.edit().putBoolean(KEY_KEEP, value).apply()
+    }
+
+    private val _pauseOthers = MutableStateFlow(prefs.getBoolean(KEY_PAUSE_OTHERS, true))
+    val pauseOthers: StateFlow<Boolean> = _pauseOthers.asStateFlow()
+
+    fun setPauseOthers(value: Boolean) {
+        _pauseOthers.value = value
+        prefs.edit().putBoolean(KEY_PAUSE_OTHERS, value).apply()
+    }
+
     private companion object {
         const val KEY_ENABLED = "enabled"
+        const val KEY_KEEP = "keep_after_watching"
+        const val KEY_PAUSE_OTHERS = "pause_others"
     }
 }

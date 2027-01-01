@@ -76,6 +76,7 @@ class LumeraApplication : Application(), ImageLoaderFactory {
     override fun onCreate() {
         super.onCreate()
         CrashReporting.startAnrReporting(this)
+        com.hereliesaz.illumera.data.stream.SourceView.restore(getSharedPreferences("source_view", MODE_PRIVATE))
         startupOptimizer.warmup()
         memoryMonitor.start()
         try {

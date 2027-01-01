@@ -20,6 +20,10 @@ class SettingsViewModel @Inject constructor(
 ) : ViewModel() {
 
     val downloaderModeEnabled = downloaderModePreference.enabled
+    val keepDownloads = downloaderModePreference.keepAfterWatching
+    fun setKeepDownloads(value: Boolean) = downloaderModePreference.setKeepAfterWatching(value)
+    val pauseOtherDownloads = downloaderModePreference.pauseOthers
+    fun setPauseOtherDownloads(value: Boolean) = downloaderModePreference.setPauseOthers(value)
     fun setDownloaderModeEnabled(value: Boolean) = downloaderModePreference.setEnabled(value)
 
     private val _sourceHistoryReset = kotlinx.coroutines.flow.MutableStateFlow(false)
