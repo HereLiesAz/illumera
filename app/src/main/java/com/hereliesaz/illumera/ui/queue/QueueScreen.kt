@@ -609,25 +609,27 @@ private fun QueueCardRow(
                             onDismissRequest = { if (!remotePressHeld) menuExpanded = false }
                         ) {
                             com.hereliesaz.illumera.ui.audio.FollowNavigationSounds() // Menus are their own window.
-                            if (onMoveSuggestion != null) {
-                                DropdownMenuItem(
-                                    text = { Text("Move") },
-                                    onClick = {
-                                        menuExpanded = false
-                                        movingKey = item.stableKey
-                                    }
-                                )
-                            }
-                            if (onRemoveItem != null) {
-                                DropdownMenuItem(
-                                    text = { Text("Remove") },
-                                    onClick = {
-                                        menuExpanded = false
-                                        movingKey = null
-                                        onRemoveItem(item)
-                                    },
-                                    leadingIcon = { Icon(Icons.Default.Delete, contentDescription = null) }
-                                )
+                            com.hereliesaz.illumera.ui.components.WrappingMenuItems {
+                                if (onMoveSuggestion != null) {
+                                    DropdownMenuItem(
+                                        text = { Text("Move") },
+                                        onClick = {
+                                            menuExpanded = false
+                                            movingKey = item.stableKey
+                                        }
+                                    )
+                                }
+                                if (onRemoveItem != null) {
+                                    DropdownMenuItem(
+                                        text = { Text("Remove") },
+                                        onClick = {
+                                            menuExpanded = false
+                                            movingKey = null
+                                            onRemoveItem(item)
+                                        },
+                                        leadingIcon = { Icon(Icons.Default.Delete, contentDescription = null) }
+                                    )
+                                }
                             }
                         }
                     }

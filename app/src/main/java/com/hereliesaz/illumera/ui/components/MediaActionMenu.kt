@@ -716,137 +716,139 @@ fun MediaCardActionMenu(
         properties = PopupProperties(focusable = focusable)
     ) {
         com.hereliesaz.illumera.ui.audio.FollowNavigationSounds() // Menus are their own window.
-        DropdownMenuItem(
-            text = { Text(watchlistLabel) },
-            leadingIcon = {
-                Icon(
-                    imageVector = if (state?.inWatchlist == true) Icons.Default.Bookmark else Icons.Default.BookmarkBorder,
-                    contentDescription = null
-                )
-            },
-            onClick = {
-                viewModel.toggleWatchlist(target)
-                state = state?.copy(inWatchlist = state?.inWatchlist != true)
-                onDismissRequest()
-            }
-        )
-        DropdownMenuItem(
-            text = { Text(watchedLabel) },
-            leadingIcon = {
-                Icon(
-                    imageVector = if (state?.watched == true) Icons.Default.CheckCircle else Icons.Default.RadioButtonUnchecked,
-                    contentDescription = null
-                )
-            },
-            // The toggle direction comes from the loaded state; until it's loaded a tap
-            // would always "mark watched", even on an already-watched title.
-            enabled = state != null,
-            onClick = {
-                val wasWatched = state?.watched == true
-                viewModel.toggleWatched(target, wasWatched)
-                state = state?.copy(watched = !wasWatched)
-                onDismissRequest()
-            }
-        )
-        if (soundtrackImdbId != null) {
+        com.hereliesaz.illumera.ui.components.WrappingMenuItems {
             DropdownMenuItem(
-                text = { Text("Soundtrack") },
-                leadingIcon = { Icon(Icons.Default.MusicNote, contentDescription = null) },
+                text = { Text(watchlistLabel) },
+                leadingIcon = {
+                    Icon(
+                        imageVector = if (state?.inWatchlist == true) Icons.Default.Bookmark else Icons.Default.BookmarkBorder,
+                        contentDescription = null
+                    )
+                },
                 onClick = {
-                    showSoundtrack = true
+                    viewModel.toggleWatchlist(target)
+                    state = state?.copy(inWatchlist = state?.inWatchlist != true)
                     onDismissRequest()
                 }
             )
-        }
-        val openMoreLikeThis = LocalOpenMoreLikeThis.current
-        if (openMoreLikeThis != null) {
-            // An episode's "like this" is its show's.
-            val isEpisode = target.type == "episode"
-            val likeId = if (isEpisode) target.parentSeriesId else target.id
-            val likeTitle = if (isEpisode) target.parentSeriesTitle ?: target.title else target.title
-            if (likeId != null) {
+            DropdownMenuItem(
+                text = { Text(watchedLabel) },
+                leadingIcon = {
+                    Icon(
+                        imageVector = if (state?.watched == true) Icons.Default.CheckCircle else Icons.Default.RadioButtonUnchecked,
+                        contentDescription = null
+                    )
+                },
+                // The toggle direction comes from the loaded state; until it's loaded a tap
+                // would always "mark watched", even on an already-watched title.
+                enabled = state != null,
+                onClick = {
+                    val wasWatched = state?.watched == true
+                    viewModel.toggleWatched(target, wasWatched)
+                    state = state?.copy(watched = !wasWatched)
+                    onDismissRequest()
+                }
+            )
+            if (soundtrackImdbId != null) {
                 DropdownMenuItem(
-                    text = { Text("More like this") },
-                    leadingIcon = { Icon(Icons.Default.Recommend, contentDescription = null) },
+                    text = { Text("Soundtrack") },
+                    leadingIcon = { Icon(Icons.Default.MusicNote, contentDescription = null) },
                     onClick = {
+                        showSoundtrack = true
                         onDismissRequest()
-                        openMoreLikeThis(if (isEpisode) "series" else target.type, likeId, likeTitle)
                     }
                 )
             }
-        }
-        val taste = state?.taste
-        // Choosing the current verdict again clears it.
-        fun chooseTaste(choice: Taste) {
-            val next = choice.takeIf { it != taste }
-            viewModel.setTaste(target, next)
-            state = state?.copy(
-                taste = next,
-                inTraktCollection = state?.inTraktCollection == true ||
-                    (next == Taste.LOVE && state?.traktAvailable == true)
-            )
-            onDismissRequest()
-        }
-        DropdownMenuItem(
-            text = { Text(if (taste == Taste.LOVE) "Loved" else "Love") },
-            leadingIcon = {
-                Icon(
-                    imageVector = if (taste == Taste.LOVE) Icons.Default.Favorite else Icons.Default.FavoriteBorder,
-                    contentDescription = null
+            val openMoreLikeThis = LocalOpenMoreLikeThis.current
+            if (openMoreLikeThis != null) {
+                // An episode's "like this" is its show's.
+                val isEpisode = target.type == "episode"
+                val likeId = if (isEpisode) target.parentSeriesId else target.id
+                val likeTitle = if (isEpisode) target.parentSeriesTitle ?: target.title else target.title
+                if (likeId != null) {
+                    DropdownMenuItem(
+                        text = { Text("More like this") },
+                        leadingIcon = { Icon(Icons.Default.Recommend, contentDescription = null) },
+                        onClick = {
+                            onDismissRequest()
+                            openMoreLikeThis(if (isEpisode) "series" else target.type, likeId, likeTitle)
+                        }
+                    )
+                }
+            }
+            val taste = state?.taste
+            // Choosing the current verdict again clears it.
+            fun chooseTaste(choice: Taste) {
+                val next = choice.takeIf { it != taste }
+                viewModel.setTaste(target, next)
+                state = state?.copy(
+                    taste = next,
+                    inTraktCollection = state?.inTraktCollection == true ||
+                        (next == Taste.LOVE && state?.traktAvailable == true)
                 )
-            },
-            enabled = state != null,
-            onClick = { chooseTaste(Taste.LOVE) }
-        )
-        DropdownMenuItem(
-            text = { Text(if (taste == Taste.LIKE) "Liked" else "Like") },
-            leadingIcon = {
-                Icon(
-                    imageVector = if (taste == Taste.LIKE) Icons.Default.ThumbUp else Icons.Default.ThumbUpOffAlt,
-                    contentDescription = null
-                )
-            },
-            enabled = state != null,
-            onClick = { chooseTaste(Taste.LIKE) }
-        )
-        DropdownMenuItem(
-            text = { Text("Don't like") },
-            leadingIcon = {
-                Icon(
-                    imageVector = if (taste == Taste.DISLIKE) Icons.Default.ThumbDown else Icons.Default.ThumbDownOffAlt,
-                    contentDescription = null
-                )
-            },
-            enabled = state != null,
-            onClick = { chooseTaste(Taste.DISLIKE) }
-        )
-        val inTraktLibrary = state?.inTraktCollection == true
-        DropdownMenuItem(
-            text = { Text(if (inTraktLibrary) "Remove from Trakt library" else "Add to Trakt library") },
-            leadingIcon = {
-                Icon(
-                    imageVector = if (inTraktLibrary) Icons.Default.LibraryAddCheck else Icons.Default.LibraryAdd,
-                    contentDescription = null
-                )
-            },
-            enabled = state?.traktAvailable == true, // also false until state has loaded
-            onClick = {
-                viewModel.toggleTraktLibrary(target, inTraktLibrary)
-                state = state?.copy(inTraktCollection = !inTraktLibrary)
                 onDismissRequest()
             }
-        )
-        if (removeContext != null) {
-            HorizontalDivider()
             DropdownMenuItem(
-                text = { Text(removeLabel(removeContext)) },
-                leadingIcon = { Icon(Icons.Default.Delete, contentDescription = null) },
+                text = { Text(if (taste == Taste.LOVE) "Loved" else "Love") },
+                leadingIcon = {
+                    Icon(
+                        imageVector = if (taste == Taste.LOVE) Icons.Default.Favorite else Icons.Default.FavoriteBorder,
+                        contentDescription = null
+                    )
+                },
+                enabled = state != null,
+                onClick = { chooseTaste(Taste.LOVE) }
+            )
+            DropdownMenuItem(
+                text = { Text(if (taste == Taste.LIKE) "Liked" else "Like") },
+                leadingIcon = {
+                    Icon(
+                        imageVector = if (taste == Taste.LIKE) Icons.Default.ThumbUp else Icons.Default.ThumbUpOffAlt,
+                        contentDescription = null
+                    )
+                },
+                enabled = state != null,
+                onClick = { chooseTaste(Taste.LIKE) }
+            )
+            DropdownMenuItem(
+                text = { Text("Don't like") },
+                leadingIcon = {
+                    Icon(
+                        imageVector = if (taste == Taste.DISLIKE) Icons.Default.ThumbDown else Icons.Default.ThumbDownOffAlt,
+                        contentDescription = null
+                    )
+                },
+                enabled = state != null,
+                onClick = { chooseTaste(Taste.DISLIKE) }
+            )
+            val inTraktLibrary = state?.inTraktCollection == true
+            DropdownMenuItem(
+                text = { Text(if (inTraktLibrary) "Remove from Trakt library" else "Add to Trakt library") },
+                leadingIcon = {
+                    Icon(
+                        imageVector = if (inTraktLibrary) Icons.Default.LibraryAddCheck else Icons.Default.LibraryAdd,
+                        contentDescription = null
+                    )
+                },
+                enabled = state?.traktAvailable == true, // also false until state has loaded
                 onClick = {
+                    viewModel.toggleTraktLibrary(target, inTraktLibrary)
+                    state = state?.copy(inTraktCollection = !inTraktLibrary)
                     onDismissRequest()
-                    if (removeNeedsConfirmation(removeContext)) confirmRemove = true
-                    else viewModel.remove(target, removeContext)
                 }
             )
+            if (removeContext != null) {
+                HorizontalDivider()
+                DropdownMenuItem(
+                    text = { Text(removeLabel(removeContext)) },
+                    leadingIcon = { Icon(Icons.Default.Delete, contentDescription = null) },
+                    onClick = {
+                        onDismissRequest()
+                        if (removeNeedsConfirmation(removeContext)) confirmRemove = true
+                        else viewModel.remove(target, removeContext)
+                    }
+                )
+            }
         }
     }
 

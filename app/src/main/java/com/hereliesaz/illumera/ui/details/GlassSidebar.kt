@@ -1356,23 +1356,25 @@ fun RawSourceItem(
             onDismissRequest = { if (!dpadKeyHeld) menuExpanded = false }
         ) {
             com.hereliesaz.illumera.ui.audio.FollowNavigationSounds() // Menus are their own window.
-            if (onToggleExcluded != null) {
-                DropdownMenuItem(
-                    text = { Text(if (isExcluded) "Include in source queue" else "Exclude from source queue") },
-                    onClick = {
-                        menuExpanded = false
-                        onToggleExcluded()
-                    }
-                )
-            }
-            if (onToggleSourceListDisabled != null) {
-                DropdownMenuItem(
-                    text = { Text(if (sourceListDisabled) "Enable source list for this video" else "Disable source list for this video") },
-                    onClick = {
-                        menuExpanded = false
-                        onToggleSourceListDisabled()
-                    }
-                )
+            com.hereliesaz.illumera.ui.components.WrappingMenuItems {
+                if (onToggleExcluded != null) {
+                    DropdownMenuItem(
+                        text = { Text(if (isExcluded) "Include in source queue" else "Exclude from source queue") },
+                        onClick = {
+                            menuExpanded = false
+                            onToggleExcluded()
+                        }
+                    )
+                }
+                if (onToggleSourceListDisabled != null) {
+                    DropdownMenuItem(
+                        text = { Text(if (sourceListDisabled) "Enable source list for this video" else "Disable source list for this video") },
+                        onClick = {
+                            menuExpanded = false
+                            onToggleSourceListDisabled()
+                        }
+                    )
+                }
             }
         }
     }

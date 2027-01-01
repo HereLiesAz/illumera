@@ -114,3 +114,5 @@ A fork is ready to use at once and returns you to the picker without signing in.
 ## Downloads
 
 In a sources list, torrents downloading to your debrid service are on top, with their percentage. The circle-slash button deletes one from your debrid account and drops it from the list until the app restarts. With Settings → Downloader Mode on, the start button downloads a source without playing it; pick several and the first ready one plays while the list is open. Debrid downloads can't be paused. Downloading to the device isn't available yet.
+
+In long-press menus, Up on the first item or Down on the last pauses half a second, then wraps to the other end.
