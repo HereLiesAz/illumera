@@ -351,10 +351,12 @@ internal fun aggregateLibraryEntries(
     entries.forEach { incoming ->
         val item = incoming.item
         if (item.type !in setOf("movie", "series")) return@forEach
-        val matchingIndex = result.indexOfFirst { existing ->
+        // The card already holding this id wins over any look-alike listed before it: merging
+        // elsewhere would leave two cards with one grid key, which crashes the grid.
+        val sameId = result.indexOfFirst { it.item.type == item.type && it.item.id == item.id }
+        val matchingIndex = if (sameId >= 0) sameId else result.indexOfFirst { existing ->
             val old = existing.item
             if (old.type != item.type) return@indexOfFirst false
-            if (old.id == item.id) return@indexOfFirst true
             val oldImdb = imdbPattern.find(old.id)?.value
             val newImdb = imdbPattern.find(item.id)?.value
             // Equivalent Stremio/third-party IMDb prefixes must merge even if
