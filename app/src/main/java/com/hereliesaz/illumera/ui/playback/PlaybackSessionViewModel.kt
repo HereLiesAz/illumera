@@ -444,10 +444,15 @@ class PlaybackSessionViewModel @Inject constructor(
             }
         }
         val waiting = viewModelScope.launch {
+            var why: String? = null
             val url = try {
-                debridManager.resolveMagnet(magnet, wanted, waitSeconds) { status, percent ->
-                    torrent.progress = TorrentProgress(status, progress = percent?.div(100f), debrid = true)
-                }
+                debridManager.resolveMagnet(
+                    magnet, wanted, waitSeconds,
+                    onStatus = { status, percent ->
+                        torrent.progress = TorrentProgress(status, progress = percent?.div(100f), debrid = true)
+                    },
+                    onFailure = { why = it }
+                )
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (e: Exception) {
@@ -472,7 +477,8 @@ class PlaybackSessionViewModel @Inject constructor(
                     // Debrid is the only way torrents play, so a source it can't deliver always
                     // moves on to the next source, even with auto-fallback off.
                     torrent.fail(
-                        "Your debrid service couldn't deliver this torrent", errorContext, onError,
+                        "Your debrid service couldn't deliver this torrent" + why?.let { " ($it)" }.orEmpty(),
+                        errorContext, onError,
                         forceFallback = true
                     )
                 }

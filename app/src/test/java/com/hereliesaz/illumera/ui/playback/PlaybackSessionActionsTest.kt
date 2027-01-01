@@ -929,7 +929,7 @@ class PlaybackSessionActionsTest {
     @Test
     fun `a connected debrid service takes the torrent before the local engine`() = runTest(dispatcher) {
         every { debridManager.canRouteTorrents() } returns true
-        coEvery { debridManager.resolveMagnet(any(), any(), any(), any()) } returns "https://debrid/e1.mkv"
+        coEvery { debridManager.resolveMagnet(any(), any(), any(), any(), any()) } returns "https://debrid/e1.mkv"
         val vm = session()
         val ready = mutableListOf<String>()
         vm.startTorrent("magnet:?xt=urn:btih:${"a".repeat(40)}", 0, "e1.mkv", onReady = { ready += it })
@@ -941,7 +941,7 @@ class PlaybackSessionActionsTest {
     @Test
     fun `a torrent the debrid service cannot deliver fails instead of running locally`() = runTest(dispatcher) {
         every { debridManager.canRouteTorrents() } returns true
-        coEvery { debridManager.resolveMagnet(any(), any(), any(), any()) } returns null
+        coEvery { debridManager.resolveMagnet(any(), any(), any(), any(), any()) } returns null
         val vm = session()
         val errors = mutableListOf<String>()
         vm.startTorrent("magnet:?xt=urn:btih:${"b".repeat(40)}", 0, "e1.mkv", onError = { errors += it })
@@ -972,7 +972,7 @@ class PlaybackSessionActionsTest {
     /** A session whose first source, [debridA], was sent to debrid and did not deliver in time. */
     private fun TestScope.sessionAfterDebridMiss(candidates: List<Stream>): PlaybackSessionViewModel {
         every { debridManager.canRouteTorrents() } returns true
-        coEvery { debridManager.resolveMagnet(any(), any(), any(), any()) } returns null
+        coEvery { debridManager.resolveMagnet(any(), any(), any(), any(), any()) } returns null
         val vm = session()
         vm.pendingSourceSelection = PendingSourceSelection("tt1:1:1", debridA, candidates)
         vm.currentStream = debridA
@@ -1078,7 +1078,7 @@ class PlaybackSessionActionsTest {
         val sorter: StreamSortingService = mockk(relaxed = true)
         every { sorter.startupFeatures(debridA) } returns setOf("a")
         every { debridManager.canRouteTorrents() } returns true
-        coEvery { debridManager.resolveMagnet(any(), any(), any(), any()) } returns "https://debrid/a.mkv"
+        coEvery { debridManager.resolveMagnet(any(), any(), any(), any(), any()) } returns "https://debrid/a.mkv"
         val vm = session(sorter)
         vm.pendingSourceSelection = PendingSourceSelection("tt1:1:1", debridA, listOf(debridA))
         vm.currentStream = debridA
@@ -1100,8 +1100,8 @@ class PlaybackSessionActionsTest {
         every { sorter.startupFeatures(debridA) } returns setOf("a")
         every { sorter.startupFeatures(debridB) } returns setOf("b")
         every { debridManager.canRouteTorrents() } returns true
-        coEvery { debridManager.resolveMagnet(match { it.contains(hashA) }, any(), any(), any()) } returns null
-        coEvery { debridManager.resolveMagnet(match { it.contains(hashB) }, any(), any(), any()) } coAnswers {
+        coEvery { debridManager.resolveMagnet(match { it.contains(hashA) }, any(), any(), any(), any()) } returns null
+        coEvery { debridManager.resolveMagnet(match { it.contains(hashB) }, any(), any(), any(), any()) } coAnswers {
             awaitCancellation()
         }
         coEvery { debridManager.readyUrlFor(hashA, any(), any()) } returns null
@@ -1135,8 +1135,8 @@ class PlaybackSessionActionsTest {
     @Test
     fun `a source the viewer left never wins the race`() = runTest(dispatcher) {
         every { debridManager.canRouteTorrents() } returns true
-        coEvery { debridManager.resolveMagnet(match { it.contains(hashA) }, any(), any(), any()) } returns null
-        coEvery { debridManager.resolveMagnet(match { it.contains(hashB) }, any(), any(), any()) } coAnswers {
+        coEvery { debridManager.resolveMagnet(match { it.contains(hashA) }, any(), any(), any(), any()) } returns null
+        coEvery { debridManager.resolveMagnet(match { it.contains(hashB) }, any(), any(), any(), any()) } coAnswers {
             awaitCancellation()
         }
         coEvery { debridManager.readyUrlFor(hashA, any(), any()) } returns "https://debrid/a.mkv"
@@ -1173,7 +1173,7 @@ class PlaybackSessionActionsTest {
         vm.startTorrent(vpnMagnet, 0, "e1.mkv")
         runCurrent()
         assertEquals(1, launcher.starts.size)
-        coVerify(exactly = 0) { debridManager.resolveMagnet(any(), any(), any(), any()) }
+        coVerify(exactly = 0) { debridManager.resolveMagnet(any(), any(), any(), any(), any()) }
     }
 
     @Test
@@ -1181,14 +1181,14 @@ class PlaybackSessionActionsTest {
         every { debridManager.canRouteTorrents() } returns true
         every { vpnGuard.isVpnActive() } returns true
         preferDebridFlow.value = true
-        coEvery { debridManager.resolveMagnet(any(), any(), any(), any()) } returns "https://debrid/e1.mkv"
+        coEvery { debridManager.resolveMagnet(any(), any(), any(), any(), any()) } returns "https://debrid/e1.mkv"
         val vm = session()
         val ready = mutableListOf<String>()
         vm.startTorrent(vpnMagnet, 0, "e1.mkv", onReady = { ready += it })
         runCurrent()
         assertEquals(listOf("https://debrid/e1.mkv"), ready)
         assertTrue(launcher.starts.isEmpty())
-        coVerify { debridManager.resolveMagnet(any(), any(), DEBRID_PREFERRED_WAIT_SECONDS, any()) }
+        coVerify { debridManager.resolveMagnet(any(), any(), DEBRID_PREFERRED_WAIT_SECONDS, any(), any()) }
         assertTrue(DEBRID_PREFERRED_WAIT_SECONDS < DEBRID_RESOLVE_WAIT_SECONDS)
     }
 
@@ -1197,7 +1197,7 @@ class PlaybackSessionActionsTest {
         every { debridManager.canRouteTorrents() } returns true
         every { vpnGuard.isVpnActive() } returns true
         preferDebridFlow.value = true
-        coEvery { debridManager.resolveMagnet(any(), any(), any(), any()) } returns null
+        coEvery { debridManager.resolveMagnet(any(), any(), any(), any(), any()) } returns null
         val vm = session()
         val errors = mutableListOf<String>()
         vm.startTorrent(vpnMagnet, 0, "e1.mkv", onError = { errors += it })
@@ -1211,13 +1211,13 @@ class PlaybackSessionActionsTest {
         every { debridManager.canRouteTorrents() } returns true
         every { vpnGuard.isVpnActive() } returns false
         preferDebridFlow.value = false
-        coEvery { debridManager.resolveMagnet(any(), any(), any(), any()) } returns null
+        coEvery { debridManager.resolveMagnet(any(), any(), any(), any(), any()) } returns null
         val vm = session()
         val errors = mutableListOf<String>()
         vm.startTorrent(vpnMagnet, 0, "e1.mkv", onError = { errors += it })
         runCurrent()
         assertTrue(launcher.starts.isEmpty())
         assertEquals(1, errors.size)
-        coVerify { debridManager.resolveMagnet(any(), any(), DEBRID_RESOLVE_WAIT_SECONDS, any()) }
+        coVerify { debridManager.resolveMagnet(any(), any(), DEBRID_RESOLVE_WAIT_SECONDS, any(), any()) }
     }
 }
