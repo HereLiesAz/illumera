@@ -760,17 +760,6 @@ fun CinematicLayout(
                         }
                     }
 
-                    // Pre-scroll warmup: compose off-screen row to populate recycler + compile GPU shaders
-                    LaunchedEffect(Unit) {
-                        withFrameNanos { }
-                        val idx = verticalListState.firstVisibleItemIndex
-                        val off = verticalListState.firstVisibleItemScrollOffset
-                        if (idx + 1 < verticalListState.layoutInfo.totalItemsCount) {
-                            verticalListState.scrollToItem(idx + 1)
-                            verticalListState.scrollToItem(idx, off)
-                        }
-                    }
-
                     // The Hero is part of the scrolling column, not a persistent
                     // background player. Stop fetching/playing once it leaves view.
                     val heroVisible by remember(verticalListState) {
@@ -1623,15 +1612,6 @@ fun SimpleLayout(
             minOffsetDeltaPx = 36,
             onPositionChanged = onVerticalScrollChange
         )
-
-        // Pre-scroll warmup: compose off-screen row to populate recycler + compile GPU shaders
-        LaunchedEffect(Unit) {
-            withFrameNanos { }
-            val idx = verticalListState.firstVisibleItemIndex
-            val off = verticalListState.firstVisibleItemScrollOffset
-            verticalListState.scrollToItem(idx + 1)
-            verticalListState.scrollToItem(idx, off)
-        }
 
         LazyColumn(
             state = verticalListState,
