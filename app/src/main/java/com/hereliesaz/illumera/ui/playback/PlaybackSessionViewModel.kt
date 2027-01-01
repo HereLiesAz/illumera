@@ -7,6 +7,7 @@ import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.hereliesaz.illumera.crash.AppErrors
+import com.hereliesaz.illumera.crash.DEBRID_PENDING_MESSAGE
 import com.hereliesaz.illumera.data.debrid.DebridManager
 import com.hereliesaz.illumera.data.model.ProfileEntity
 import com.hereliesaz.illumera.data.model.stremio.MetaVideo
@@ -42,6 +43,7 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.receiveAsFlow
@@ -445,13 +447,17 @@ class PlaybackSessionViewModel @Inject constructor(
         }
         val waiting = viewModelScope.launch {
             var why: String? = null
+            var pending = false
             val url = try {
                 debridManager.resolveMagnet(
                     magnet, wanted, waitSeconds,
                     onStatus = { status, percent ->
                         torrent.progress = TorrentProgress(status, progress = percent?.div(100f), debrid = true)
                     },
-                    onFailure = { why = it }
+                    onFailure = { reason, stillDownloading ->
+                        why = reason
+                        pending = stillDownloading
+                    }
                 )
             } catch (cancelled: CancellationException) {
                 throw cancelled
@@ -459,6 +465,8 @@ class PlaybackSessionViewModel @Inject constructor(
                 AppErrors.e("LumeraTorrent", "$errorContext: debrid routing failed", e)
                 null
             }
+            // Switched away while waiting: this source no longer gets to say anything.
+            ensureActive()
             when {
                 url != null -> {
                     // 100% at the service is the measurement, not the first frame after it.
@@ -476,8 +484,12 @@ class PlaybackSessionViewModel @Inject constructor(
                 else -> {
                     // Debrid is the only way torrents play, so a source it can't deliver always
                     // moves on to the next source, even with auto-fallback off.
+                    // Unfinished is not failed: nothing is learned against it, and it stays
+                    // in [debridAttempts] to play if it finishes.
+                    if (pending) startupAttempt = null
                     torrent.fail(
-                        "Your debrid service couldn't deliver this torrent" + why?.let { " ($it)" }.orEmpty(),
+                        if (pending) "$DEBRID_PENDING_MESSAGE ($why)"
+                        else "Your debrid service couldn't deliver this torrent" + why?.let { " ($it)" }.orEmpty(),
                         errorContext, onError,
                         forceFallback = true
                     )
@@ -1310,6 +1322,9 @@ class PlaybackSessionViewModel @Inject constructor(
     ) {
         val target = pendingSourceSelection?.candidateStreams
             ?.firstOrNull { resolvePlayableSourceUrl(it) == magnetUrl }
+        // The viewer's pick outranks an auto-advance still pending for the source they left.
+        fallbackJob?.cancel()
+        fallbackJob = null
         if (target != null && target !== currentStream) abandonDebridSource(currentStream)
         target?.let { currentStream = it }
         startTorrent(
@@ -1423,6 +1438,7 @@ class PlaybackSessionViewModel @Inject constructor(
         if (nextStream == null) {
             // Nothing left to try first, so a ready earlier debrid source goes now.
             if (playHeldDebridSource()) return
+            torrent.announceLastMiss()
             playbackStatus = null
             pendingSourceSelection = null
             navChannel.trySend(PlaybackNav.ReturnFromPlayer())

@@ -21,4 +21,10 @@ class DebridFailureTest {
         )
         assertEquals(123, debridRefusal("X", "a".repeat(500)).length)
     }
+
+    @Test
+    fun `slow is not dead`() {
+        assertTrue(isDeadStatus("magnet_error"))
+        listOf(null, "downloading", "queued", "magnet_conversion").forEach { assertFalse("$it", isDeadStatus(it)) }
+    }
 }

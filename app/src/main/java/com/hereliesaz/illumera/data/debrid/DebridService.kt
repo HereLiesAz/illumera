@@ -36,6 +36,12 @@ interface DebridService {
         DebridResult.Failure("Adding magnets is not supported")
 
     /**
+     * Finishes an add that is still waiting for its files to be chosen (a magnet that was slow
+     * to convert). Only services with that step override it.
+     */
+    suspend fun selectFiles(apiKey: String, item: DebridItem) {}
+
+    /**
      * Like [getStreamUrl] for a pack: returns the [wanted] file, and a failure with
      * [NO_WANTED_FILE] when there are several videos and none is it. The default suits services
      * whose item already lists file names ([DebridItem.linkNames], narrowed by the manager).

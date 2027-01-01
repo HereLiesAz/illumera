@@ -947,7 +947,7 @@ class PlaybackSessionActionsTest {
         vm.startTorrent("magnet:?xt=urn:btih:${"b".repeat(40)}", 0, "e1.mkv", onError = { errors += it })
         runCurrent()
         assertTrue(launcher.starts.isEmpty())
-        assertEquals(1, errors.size)
+        assertTrue(errors.isEmpty())
         assertTrue(vm.torrentProgress?.sourceError == true)
         // The player must move on to the next source even with auto-fallback off.
         assertTrue(vm.torrentProgress?.forceFallback == true)
@@ -1217,7 +1217,8 @@ class PlaybackSessionActionsTest {
         vm.startTorrent(vpnMagnet, 0, "e1.mkv", onError = { errors += it })
         runCurrent()
         assertTrue(launcher.starts.isEmpty())
-        assertEquals(1, errors.size)
+        // Moving on by itself: no error is shown for the source being replaced.
+        assertTrue(errors.isEmpty())
         coVerify { debridManager.resolveMagnet(any(), any(), DEBRID_RESOLVE_WAIT_SECONDS, any(), any()) }
     }
 }

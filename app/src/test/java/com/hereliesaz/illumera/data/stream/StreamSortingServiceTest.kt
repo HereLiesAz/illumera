@@ -390,7 +390,7 @@ class StreamSortingServiceTest {
     }
 
     @Test
-    fun preferredSize_doesNotOutrankSeedsWithDefaultTargets() {
+    fun sortBy_outranksPreferredSizeAndShortOfSeedsSinks() {
         val streams = listOf(
             Stream(title = "Movie 2160p\n👤 0 💾 2.93 GB", url = "dead-near-target"),
             Stream(title = "Movie 1080p\n👤 1 💾 2.98 GB", url = "one-seed-near-target"),
@@ -408,9 +408,7 @@ class StreamSortingServiceTest {
             profile = ProfileEntity(name = "Test")
         ).mapNotNull { it.url }
 
-        assertEquals("healthy", result.first())
-        assertTrue(result.indexOf("huge") < result.indexOf("dead-near-target"))
-        assertTrue(result.indexOf("huge") < result.indexOf("one-seed-near-target"))
+        assertEquals(listOf("huge", "healthy", "dead-near-target", "one-seed-near-target"), result)
     }
 
     @Test
@@ -450,7 +448,7 @@ class StreamSortingServiceTest {
     }
 
     @Test
-    fun displayOrder_followsSortByWhileSelectionKeepsItsOwnOrder() {
+    fun displayOrder_isTheOrderSourcesAreTried() {
         val streams = listOf(
             Stream(title = "Movie 1080p\n👤 2400 💾 2.9 GB", url = "near-target"),
             Stream(title = "Movie 2160p\n👤 1 💾 58 GB", url = "huge")
@@ -462,11 +460,10 @@ class StreamSortingServiceTest {
             excludePhrases = emptyList(),
             addonSortOrders = emptyMap(),
             preferredSizeMb = 3000,
-            minimumSeeds = 5,
             profile = ProfileEntity(name = "Test")
         )
 
-        assertEquals(listOf("near-target", "huge"), selection.mapNotNull { it.url })
+        assertEquals(listOf("huge", "near-target"), selection.mapNotNull { it.url })
         assertEquals(listOf("huge", "near-target"), service.displayOrder(selection).mapNotNull { it.url })
         service.clearDisplayOrder()
         assertEquals(selection, service.displayOrder(selection))

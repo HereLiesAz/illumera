@@ -11,14 +11,25 @@ class StartupRankingTest {
     private fun features(stream: Stream, network: Set<String> = emptySet()) =
         StartupRanking.features(stream, StreamParser.parse(stream), network)
 
-    @Test fun measuredWaitOutranksSeedsAndFileSize() {
+    @Test fun sortByOutranksMeasuredWait() {
         val sorter = StreamSortingService()
         repeat(12) {
             sorter.recordStartup(sorter.startupFeatures(fast), 800, true)
             sorter.recordStartup(sorter.startupFeatures(slow), 25_000, true)
         }
         val ranked = sorter.sortAndFilter(listOf(slow, fast), StreamQuality.values().toSet(), emptyList(), emptyMap(), sortBy = "seeds")
-        assertEquals(listOf(fast, slow), ranked)
+        assertEquals(listOf(slow, fast), ranked)
+    }
+
+    @Test fun measuredWaitBreaksExactTies() {
+        val sorter = StreamSortingService()
+        val a = Stream(title = "1080p 2 GB seeds: 5", url = "https://a.example/v", addonDisplayName = "A")
+        val b = Stream(title = "1080p 2 GB seeds: 5", url = "https://b.example/v", addonDisplayName = "B")
+        repeat(12) {
+            sorter.recordStartup(sorter.startupFeatures(b), 800, true)
+            sorter.recordStartup(sorter.startupFeatures(a), 25_000, true)
+        }
+        assertEquals(listOf(b, a), sorter.sortAndFilter(listOf(a, b), StreamQuality.values().toSet(), emptyList(), emptyMap()))
     }
 
     @Test fun failuresAreCostlyEvenWhenTheyFailQuickly() {
@@ -58,5 +69,15 @@ class StartupRankingTest {
         assertNotNull(model.predictor())
         now = 91L * 24 * 60 * 60 * 1000
         assertNull(model.predictor())
+    }
+
+    @Test
+    fun `clear forgets everything, in memory and on disk`() {
+        var saved = "untouched"
+        val ranking = StartupRanking(persist = { saved = it })
+        ranking.observe(setOf("0".repeat(24)), 1_000, true)
+        ranking.clear()
+        org.junit.Assert.assertNull(ranking.predictor())
+        org.junit.Assert.assertEquals("", saved)
     }
 }

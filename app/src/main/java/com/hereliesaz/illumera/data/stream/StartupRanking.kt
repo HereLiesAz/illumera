@@ -40,6 +40,13 @@ internal class StartupRanking(
         if (features.isEmpty()) null else Sample(features, elapsed, success, time)
     }.toMutableList()
 
+    /** Discards every observation, in memory and on disk. */
+    @Synchronized
+    fun clear() {
+        samples.clear()
+        persist("")
+    }
+
     /** Freeze observations so every candidate in a ranking sees the same evidence. */
     @Synchronized
     fun predictor(): ((Set<String>) -> Double)? {
