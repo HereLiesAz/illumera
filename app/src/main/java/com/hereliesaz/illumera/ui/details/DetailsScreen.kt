@@ -1294,7 +1294,7 @@ private fun ExpandableIconButton(
 
     // Estimate expanded width: icon(18) + padding(12+12) + gap(8) + text
     // ~8dp per uppercase character, minimum 110dp to fit short labels like RESUME/WATCHED
-    val expandedWidth = (42 + 8 + (label.uppercase().length * 8)).coerceIn(110, 220).dp
+    val expandedWidth = com.hereliesaz.illumera.ui.components.bubbleWidthDp(42, label).dp
 
     // Bubble width: icon-only → icon + label
     val bubbleWidth by animateDpAsState(

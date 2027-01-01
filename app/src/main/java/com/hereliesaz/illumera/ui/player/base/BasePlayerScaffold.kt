@@ -1,5 +1,9 @@
 package com.hereliesaz.illumera.ui.player.base
 
+import com.hereliesaz.illumera.ui.components.bubbleWidthDp
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.spring
 import androidx.compose.ui.platform.LocalContext
 import com.hereliesaz.illumera.ui.browser.openInAppBrowser
 import android.os.SystemClock
@@ -1835,6 +1839,11 @@ private fun PlayerControlsOverlay(
                                 StereoLayout.SIDE_BY_SIDE -> "2D (side-by-side) — switch to top-bottom"
                                 StereoLayout.TOP_BOTTOM -> "2D (top-bottom) — back to 3D"
                             },
+                            label = when (stereoLayout) {
+                                StereoLayout.OFF -> "Play in 2D"
+                                StereoLayout.SIDE_BY_SIDE -> "Top-bottom"
+                                StereoLayout.TOP_BOTTOM -> "Back to 3D"
+                            },
                             onClick = onCycleStereo,
                             onFocused = onResetHideTimer,
                             buttonSize = 44.dp,
@@ -1845,6 +1854,7 @@ private fun PlayerControlsOverlay(
                     ControlButton(
                         icon = Icons.Default.AspectRatio,
                         contentDescription = "Aspect Ratio / Resize Mode",
+                        label = "Aspect ratio",
                         onClick = onToggleResizeMode,
                         onFocused = onResetHideTimer,
                         buttonSize = 44.dp,
@@ -1909,7 +1919,9 @@ private fun ControlButton(
     buttonSize: Dp = 40.dp,
     iconSize: Dp = 20.dp,
     /** A toggle that is on: drawn brighter than a plain button when not focused. */
-    active: Boolean = false
+    active: Boolean = false,
+    /** Shown when focused; [contentDescription] when it is short enough to read. */
+    label: String = contentDescription
 ) {
     val interactionSource = remember { MutableInteractionSource() }
     val isFocused by interactionSource.collectIsFocusedAsState()
@@ -1917,13 +1929,27 @@ private fun ControlButton(
         focused = isFocused,
         emphasis = if (active) ButtonEmphasis.Selected else ButtonEmphasis.Normal
     )
-    val border = Border(BorderStroke(colors.borderWidth, colors.border), shape = CircleShape)
+    // A circle when square, a pill once it has bubbled out; animated as on the details screen.
+    val shape = RoundedCornerShape(percent = 50)
+    val border = Border(BorderStroke(colors.borderWidth, colors.border), shape = shape)
+    val width by animateDpAsState(
+        targetValue = if (isFocused) bubbleWidthDp(buttonSize.value.toInt(), label).dp else buttonSize,
+        animationSpec = spring(stiffness = Spring.StiffnessMedium),
+        label = "bubbleWidth"
+    )
+    val textAlpha by animateFloatAsState(if (isFocused) 1f else 0f, tween(200), label = "textAlpha")
+    val textOffset by animateDpAsState(
+        targetValue = if (isFocused) 0.dp else (-8).dp,
+        animationSpec = spring(stiffness = Spring.StiffnessMedium),
+        label = "textOffset"
+    )
 
     IconButton(
         onClick = onClick,
         interactionSource = interactionSource,
         modifier = Modifier
-            .size(buttonSize)
+            .width(width)
+            .height(buttonSize)
             .then(
                 if (focusRequester != null) Modifier.focusRequester(focusRequester)
                 else Modifier
@@ -1943,13 +1969,29 @@ private fun ControlButton(
             focusedContentColor = colors.content
         ),
         border = IconButtonDefaults.border(border = border, focusedBorder = border),
-        shape = IconButtonDefaults.shape(shape = CircleShape)
+        shape = IconButtonDefaults.shape(shape = shape)
     ) {
-        Icon(
-            imageVector = icon,
-            contentDescription = contentDescription,
-            modifier = Modifier.size(iconSize)
-        )
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Icon(
+                imageVector = icon,
+                contentDescription = contentDescription,
+                modifier = Modifier.size(iconSize)
+            )
+            if (isFocused) {
+                Spacer(Modifier.width(8.dp))
+                Text(
+                    text = label.uppercase(),
+                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                    maxLines = 1,
+                    softWrap = false,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.graphicsLayer {
+                        alpha = textAlpha
+                        translationX = textOffset.toPx()
+                    }
+                )
+            }
+        }
     }
 }
 
