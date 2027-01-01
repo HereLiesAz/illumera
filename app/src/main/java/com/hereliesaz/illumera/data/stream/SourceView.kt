@@ -1,5 +1,6 @@
 package com.hereliesaz.illumera.data.stream
 
+import android.content.SharedPreferences
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -7,7 +8,7 @@ import com.hereliesaz.illumera.data.model.StreamQuality
 import com.hereliesaz.illumera.data.model.stremio.Stream
 
 /**
- * The sort and hard limit chosen at the top of a sources list, kept until the app closes.
+ * The sort and hard limit chosen at the top of a sources list, remembered across launches.
  * Unlike the preferences in Settings, which only rank, the limit removes what fails it,
  * including sources whose value is unknown.
  */
@@ -20,13 +21,45 @@ object SourceView {
 
     var field by mutableStateOf<Field?>(null)
         private set
-    var moreThan by mutableStateOf(true)
-    var limit by mutableStateOf<Limit?>(null)
+    private var moreThanState by mutableStateOf(true)
+    private var limitState by mutableStateOf<Limit?>(null)
+    private var saved: SharedPreferences? = null
+
+    var moreThan: Boolean
+        get() = moreThanState
+        set(value) {
+            moreThanState = value
+            save()
+        }
+    var limit: Limit?
+        get() = limitState
+        set(value) {
+            limitState = value
+            save()
+        }
+
+    /** Restores the last choices from [prefs] and keeps later ones there. */
+    fun restore(prefs: SharedPreferences) {
+        saved = prefs
+        field = Field.entries.firstOrNull { it.name == prefs.getString(KEY_FIELD, null) }
+        moreThanState = prefs.getBoolean(KEY_MORE_THAN, true)
+        val bound = prefs.getLong(KEY_LIMIT, NO_LIMIT)
+        limitState = field?.let { by -> limits(by).firstOrNull { it.value == bound } }
+    }
+
+    private fun save() {
+        saved?.edit()
+            ?.putString(KEY_FIELD, field?.name)
+            ?.putBoolean(KEY_MORE_THAN, moreThan)
+            ?.putLong(KEY_LIMIT, limit?.value ?: NO_LIMIT)
+            ?.apply()
+    }
 
     /** A limit belongs to its field, so changing the field drops it. */
     fun sortBy(newField: Field?) {
-        if (newField != field) limit = null
+        if (newField != field) limitState = null
         field = newField
+        save()
     }
 
     fun limits(field: Field): List<Limit> = when (field) {
@@ -64,4 +97,8 @@ object SourceView {
     fun apply(streams: List<Stream>): List<Stream> = order(streams.filter(::passes))
 
     private const val GB = 1024L * 1024 * 1024
+    private const val KEY_FIELD = "field"
+    private const val KEY_MORE_THAN = "more_than"
+    private const val KEY_LIMIT = "limit"
+    private const val NO_LIMIT = -1L
 }

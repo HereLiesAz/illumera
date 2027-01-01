@@ -1,6 +1,5 @@
 package com.hereliesaz.illumera.ui.details
 
-import androidx.compose.material3.TextButton
 import androidx.compose.material.icons.filled.Block
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material3.Icon
@@ -495,34 +494,33 @@ fun EpisodesContent(
 private fun SourceViewControls() {
     val view = com.hereliesaz.illumera.data.stream.SourceView
     val fields = com.hereliesaz.illumera.data.stream.SourceView.Field.entries
-    SourceViewMenu(view.field?.label ?: "Sort by", listOf("Default") + fields.map { it.label }) { index ->
-        view.sortBy(fields.getOrNull(index - 1))
+    val sortOptions = listOf("Default") + fields.map { it.label }
+    FilterDropdown(view.field?.label ?: "Sort by", sortOptions, Modifier.width(132.dp)) { picked ->
+        view.sortBy(fields.getOrNull(sortOptions.indexOf(picked) - 1))
     }
     val field = view.field ?: return
-    TextButton(onClick = { view.moreThan = !view.moreThan }) { Text(if (view.moreThan) ">" else "<") }
+    SourceBoundToggle(view.moreThan) { view.moreThan = !view.moreThan }
     val limits = view.limits(field)
-    SourceViewMenu(view.limit?.label ?: "Any", listOf("Any") + limits.map { it.label }) { index ->
-        view.limit = limits.getOrNull(index - 1)
+    val limitOptions = listOf("Any") + limits.map { it.label }
+    FilterDropdown(view.limit?.label ?: "Any", limitOptions, Modifier.width(116.dp)) { picked ->
+        view.limit = limits.getOrNull(limitOptions.indexOf(picked) - 1)
     }
 }
 
+/** "<" or ">", styled as the dropdowns it sits between. */
 @Composable
-private fun SourceViewMenu(current: String, options: List<String>, onPick: (Int) -> Unit) {
-    var open by remember { mutableStateOf(false) }
-    Box {
-        TextButton(onClick = { open = true }) { Text("$current ▾") }
-        DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
-            com.hereliesaz.illumera.ui.audio.FollowNavigationSounds() // Menus are their own window.
-            options.forEachIndexed { index, label ->
-                DropdownMenuItem(
-                    text = { Text(label) },
-                    onClick = {
-                        open = false
-                        onPick(index)
-                    }
-                )
-            }
-        }
+private fun SourceBoundToggle(moreThan: Boolean, onToggle: () -> Unit) {
+    var isFocused by remember { mutableStateOf(false) }
+    val colors = buttonColors(focused = isFocused)
+    Button(
+        onClick = onToggle,
+        colors = ButtonDefaults.buttonColors(containerColor = colors.container, contentColor = colors.content),
+        modifier = Modifier
+            .onFocusChanged { isFocused = it.isFocused }
+            .border(colors.borderWidth, colors.border, RoundedCornerShape(8.dp)),
+        shape = RoundedCornerShape(8.dp)
+    ) {
+        Text(if (moreThan) ">" else "<", color = colors.content)
     }
 }
 

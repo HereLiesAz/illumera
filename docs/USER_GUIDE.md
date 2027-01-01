@@ -117,7 +117,7 @@ In a sources list, torrents downloading to your debrid service are on top, with 
 
 In long-press menus, Up on the first item or Down on the last pauses half a second, then wraps to the other end.
 
-"Sort by" at the top of a sources list orders it by quality, size or seeds, highest first. < or > and a value then hide everything outside that limit, including sources that don't say. The limit also binds automatic picks and stays until the app closes. Settings preferences only rank.
+"Sort by" at the top of a sources list orders it by quality, size or seeds, highest first. < or > and a value then hide everything outside that limit, including sources that don't say. The limit also binds automatic picks and is remembered. Settings preferences only rank.
 
 The player's buttons widen to show their names when focused, like those on the details screen.
 
