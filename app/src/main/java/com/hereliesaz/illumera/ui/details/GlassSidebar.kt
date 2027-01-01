@@ -1,5 +1,6 @@
 package com.hereliesaz.illumera.ui.details
 
+import androidx.compose.material3.TextButton
 import androidx.compose.material.icons.filled.Block
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material3.Icon
@@ -489,6 +490,42 @@ fun EpisodesContent(
 
 // --- CONTENT: SOURCES ---
 
+/** "Sort by", then, once a field is chosen, "<" or ">" and the value that bounds it. */
+@Composable
+private fun SourceViewControls() {
+    val view = com.hereliesaz.illumera.data.stream.SourceView
+    val fields = com.hereliesaz.illumera.data.stream.SourceView.Field.entries
+    SourceViewMenu(view.field?.label ?: "Sort by", listOf("Default") + fields.map { it.label }) { index ->
+        view.sortBy(fields.getOrNull(index - 1))
+    }
+    val field = view.field ?: return
+    TextButton(onClick = { view.moreThan = !view.moreThan }) { Text(if (view.moreThan) ">" else "<") }
+    val limits = view.limits(field)
+    SourceViewMenu(view.limit?.label ?: "Any", listOf("Any") + limits.map { it.label }) { index ->
+        view.limit = limits.getOrNull(index - 1)
+    }
+}
+
+@Composable
+private fun SourceViewMenu(current: String, options: List<String>, onPick: (Int) -> Unit) {
+    var open by remember { mutableStateOf(false) }
+    Box {
+        TextButton(onClick = { open = true }) { Text("$current ▾") }
+        DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
+            com.hereliesaz.illumera.ui.audio.FollowNavigationSounds() // Menus are their own window.
+            options.forEachIndexed { index, label ->
+                DropdownMenuItem(
+                    text = { Text(label) },
+                    onClick = {
+                        open = false
+                        onPick(index)
+                    }
+                )
+            }
+        }
+    }
+}
+
 @OptIn(ExperimentalComposeUiApi::class)
 @Composable
 fun SourcesContent(
@@ -515,11 +552,15 @@ fun SourcesContent(
     }
 
     val downloads = com.hereliesaz.illumera.ui.components.LocalDownloadActions.current
-    val inAddon = remember(actualStreams, filter, downloads.removed) {
-        actualStreams.filter {
-            (filter == "All Addons" || it.addonDisplayName == filter) &&
-                it.infoHash?.trim()?.lowercase() !in downloads.removed
-        }
+    val view = com.hereliesaz.illumera.data.stream.SourceView
+    val inAddon = remember(actualStreams, filter, downloads.removed, view.field, view.limit, view.moreThan) {
+        view.order(actualStreams.filter(view::passes))
+    }.let { limited ->
+        limited
+            .filter {
+                (filter == "All Addons" || it.addonDisplayName == filter) &&
+                    it.infoHash?.trim()?.lowercase() !in downloads.removed
+            }
     }
     // Downloads sit on top, with their percentage.
     val filtered = inAddon.downloadingFirst(debridStatuses)
@@ -561,7 +602,11 @@ fun SourcesContent(
     }
 
     Column {
-        Text("Select Source", style = MaterialTheme.typography.titleLarge, color = MaterialTheme.colorScheme.onBackground)
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text("Select Source", style = MaterialTheme.typography.titleLarge, color = MaterialTheme.colorScheme.onBackground)
+            Spacer(Modifier.weight(1f))
+            SourceViewControls()
+        }
         Text(title, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.primary)
         // Per addon: how many sources it gave, or why none. Makes a short list explainable.
         if (streams != null && streamOutcomes.isNotEmpty()) {
