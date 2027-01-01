@@ -27,6 +27,12 @@ class TorrServerEngine @Inject constructor(
     private val lock = Any()
     @Volatile private var process: Process? = null
     @Volatile private var generation = 0L
+    private val holds = java.util.concurrent.atomic.AtomicInteger()
+
+    /** While held (a download is running), [stop] does nothing. Pair with [release]. */
+    fun hold() { holds.incrementAndGet() }
+
+    fun release() { holds.decrementAndGet() }
     private val httpClient = OkHttpClient.Builder()
         .connectTimeout(2, TimeUnit.SECONDS)
         .readTimeout(5, TimeUnit.SECONDS)
@@ -99,6 +105,7 @@ class TorrServerEngine @Inject constructor(
             if (BuildConfig.DEBUG) Log.d(TAG, "Skipping stale TorrServer stop")
             return
         }
+        if (holds.get() > 0) return
         try {
             // Try graceful shutdown first
             val request = Request.Builder()

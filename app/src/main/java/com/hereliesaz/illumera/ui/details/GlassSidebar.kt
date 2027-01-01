@@ -1,6 +1,7 @@
 package com.hereliesaz.illumera.ui.details
 
 import androidx.compose.material.icons.filled.Block
+import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -561,15 +562,20 @@ fun SourcesContent(
             }
     }
     // Downloads sit on top, with their percentage.
-    val filtered = inAddon.downloadingFirst(debridStatuses)
+    val filtered = inAddon.downloadingFirst(debridStatuses).sortedBy {
+        val local = downloads.onDevice[it.infoHash?.trim()?.lowercase()]
+        if (local != null && !local.done) 0 else 1
+    }
 
     // The first picked download that can stream plays, unless something already is.
     LaunchedEffect(debridStatuses, downloads) {
         if (selectedStreamId != null) return@LaunchedEffect
         val ready = actualStreams.firstOrNull {
             val hash = it.infoHash?.trim()?.lowercase()
-            hash in downloads.picked && debridStatuses[hash]?.kind ==
-                com.hereliesaz.illumera.data.model.debrid.DebridSourceStatus.Kind.READY
+            hash in downloads.picked && (
+                debridStatuses[hash]?.kind == com.hereliesaz.illumera.data.model.debrid.DebridSourceStatus.Kind.READY ||
+                    downloads.onDevice[hash]?.streamable == true
+                )
         } ?: return@LaunchedEffect
         downloads.picked.clear()
         onSourceClick(ready)
@@ -679,17 +685,40 @@ fun SourcesContent(
                                 debridStatus = s.infoHash?.trim()?.lowercase()?.let(debridStatuses::get),
                                 onToggleExcluded = onToggleSourceExcluded?.let { callback -> { callback(s) } },
                                 onToggleSourceListDisabled = onToggleSourceListDisabled,
+                                downloadMenu = if (hash == null || !downloads.canDownload) emptyList() else buildList {
+                                    val onDevice = downloads.onDevice[hash]
+                                    if (startAction(downloads, onDevice, status != null) || !downloads.usesDebrid && onDevice == null) {
+                                        add("Start download" to { downloads.picked.add(hash); downloads.onStart(s) })
+                                    }
+                                    if (onDevice != null && !onDevice.paused && !onDevice.done) {
+                                        add("Pause download" to { downloads.picked.remove(hash); downloads.onPause(s) })
+                                    }
+                                    if (onDevice != null || status != null) {
+                                        add("Remove" to { downloads.picked.remove(hash); downloads.onRemove(s) })
+                                    }
+                                },
+                                deviceDownload = hash?.let(downloads.onDevice::get),
                                 modifier = Modifier.weight(1f).then(
                                     if (index == focusIndex) Modifier.focusRequester(focusRequester) else Modifier
                                 )
                             ) { onSourceClick(s) }
+                            val local = hash?.let(downloads.onDevice::get)
                             if (hash != null && downloads.canDownload) {
-                                if (downloads.downloaderMode && status == null) {
+                                val start = startAction(downloads, local, status != null)
+                                val pause = local != null && !local.paused && !local.done
+                                val remove = local != null || status != null &&
+                                    status.kind != com.hereliesaz.illumera.data.model.debrid.DebridSourceStatus.Kind.READY
+                                if (start) {
                                     IconButton(onClick = { downloads.picked.add(hash); downloads.onStart(s) }) {
                                         Icon(Icons.Default.PlayArrow, contentDescription = "Start download", tint = MaterialTheme.colorScheme.onBackground)
                                     }
                                 }
-                                if (status != null && status.kind != com.hereliesaz.illumera.data.model.debrid.DebridSourceStatus.Kind.READY) {
+                                if (pause) {
+                                    IconButton(onClick = { downloads.picked.remove(hash); downloads.onPause(s) }) {
+                                        Icon(Icons.Default.Pause, contentDescription = "Pause download", tint = MaterialTheme.colorScheme.onBackground)
+                                    }
+                                }
+                                if (remove) {
                                     IconButton(onClick = { downloads.picked.remove(hash); downloads.onRemove(s) }) {
                                         Icon(Icons.Default.Block, contentDescription = "Remove download", tint = MaterialTheme.colorScheme.onBackground)
                                     }
@@ -1218,6 +1247,15 @@ private fun WatchedToggleButton(
     }
 }
 
+/** Whether a row offers "start": always for an idle or paused device download, and in Downloader mode for debrid. */
+private fun startAction(
+    downloads: com.hereliesaz.illumera.ui.components.DownloadActions,
+    local: com.hereliesaz.illumera.data.torrent.DeviceDownload?,
+    inDebrid: Boolean
+): Boolean =
+    if (downloads.usesDebrid) downloads.downloaderMode && !inDebrid
+    else local?.paused == true || local == null && downloads.downloaderMode
+
 @Composable
 fun RawSourceItem(
     stream: Stream,
@@ -1227,12 +1265,14 @@ fun RawSourceItem(
     debridStatus: com.hereliesaz.illumera.data.model.debrid.DebridSourceStatus? = null,
     onToggleExcluded: (() -> Unit)? = null,
     onToggleSourceListDisabled: (() -> Unit)? = null,
+    downloadMenu: List<Pair<String, () -> Unit>> = emptyList(),
+    deviceDownload: com.hereliesaz.illumera.data.torrent.DeviceDownload? = null,
     modifier: Modifier = Modifier,
     onClick: () -> Unit
 ) {
     var isFocused by remember { mutableStateOf(false) }
     var menuExpanded by remember { mutableStateOf(false) }
-    val hasContextActions = onToggleExcluded != null || onToggleSourceListDisabled != null
+    val hasContextActions = onToggleExcluded != null || onToggleSourceListDisabled != null || downloadMenu.isNotEmpty()
     var dpadLongPressTriggered by remember { mutableStateOf(false) }
     var dpadKeyHeld by remember { mutableStateOf(false) }
     LaunchedEffect(menuExpanded) {
@@ -1332,6 +1372,14 @@ fun RawSourceItem(
                         },
                         modifier = Modifier.weight(1f)
                     )
+                    deviceDownload?.let { local ->
+                        Text(
+                            local.label(),
+                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                            color = MaterialTheme.colorScheme.onBackground.copy(0.85f),
+                            modifier = Modifier.padding(start = 8.dp)
+                        )
+                    }
                     debridStatus?.let { status ->
                         Text(
                             // Every state carries its percentage: a send that has not been
@@ -1370,6 +1418,14 @@ fun RawSourceItem(
                         modifier = Modifier.padding(top = 4.dp)
                     )
                 }
+                deviceDownload?.takeIf { !it.done }?.let { local ->
+                    LinearProgressIndicator(
+                        progress = { local.percent / 100f },
+                        modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
+                        color = MaterialTheme.colorScheme.onBackground.copy(0.8f),
+                        trackColor = MaterialTheme.colorScheme.onBackground.copy(0.15f)
+                    )
+                }
                 // A source on its way into a debrid service shows how far it got.
                 if (debridStatus != null &&
                     debridStatus.kind != com.hereliesaz.illumera.data.model.debrid.DebridSourceStatus.Kind.READY
@@ -1400,6 +1456,15 @@ fun RawSourceItem(
         ) {
             com.hereliesaz.illumera.ui.audio.FollowNavigationSounds() // Menus are their own window.
             com.hereliesaz.illumera.ui.components.WrappingMenuItems {
+                downloadMenu.forEach { (label, action) ->
+                    DropdownMenuItem(
+                        text = { Text(label) },
+                        onClick = {
+                            menuExpanded = false
+                            action()
+                        }
+                    )
+                }
                 if (onToggleExcluded != null) {
                     DropdownMenuItem(
                         text = { Text(if (isExcluded) "Include in source queue" else "Exclude from source queue") },

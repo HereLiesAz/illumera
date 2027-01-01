@@ -213,6 +213,7 @@ class PlayerViewModel @Inject constructor(
                 }
 
                 val completed = isCompleted(safePosition, safeDuration, type)
+                if (completed) com.hereliesaz.illumera.data.torrent.DeviceDownloads.onWatched?.invoke()
                 // Watched is monotonic: a rewatch (or a partial replay) never clears it. Only an
                 // explicit "Mark unwatched" does.
                 val watchedNow = completed || existing?.watched == true

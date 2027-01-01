@@ -11,6 +11,11 @@ class DownloadActions(
     val removed: Set<String> = emptySet(),
     val onStart: (Stream) -> Unit = {},
     val onRemove: (Stream) -> Unit = {},
+    val onPause: (Stream) -> Unit = {},
+    /** Whether torrents go to a debrid account; false means they download to this device. */
+    val usesDebrid: Boolean = false,
+    /** Downloads on this device, by lowercase info hash. */
+    val onDevice: Map<String, com.hereliesaz.illumera.data.torrent.DeviceDownload> = emptyMap(),
     /** Info hashes picked to download; the first that can stream plays. */
     val picked: MutableList<String> = mutableStateListOf()
 )
