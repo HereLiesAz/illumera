@@ -118,3 +118,5 @@ In a sources list, torrents downloading to your debrid service are on top, with 
 In long-press menus, Up on the first item or Down on the last pauses half a second, then wraps to the other end.
 
 "Sort by" at the top of a sources list orders it by quality, size or seeds, highest first. < or > and a value then hide everything outside that limit, including sources that don't say. The limit also binds automatic picks and stays until the app closes. Settings preferences only rank.
+
+The built-in browser's toolbar has Back, Forward, Reload, Copy, Paste and Close icons. Hold OK over a text field (or on a selected one) to highlight its text and open Copy / Paste there; elsewhere, holding OK still switches between the pointer and element selection.

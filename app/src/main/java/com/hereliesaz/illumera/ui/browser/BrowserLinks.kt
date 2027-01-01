@@ -163,6 +163,7 @@ internal const val ELEMENT_NAV_SCRIPT = """
     el.scrollIntoView({block: 'nearest', inline: 'nearest'});
   }
   window.__lumera = {
+    current: function(){ return cur; },
     move: function(dir){
       var els = all();
       if (!els.length) return 'edge';

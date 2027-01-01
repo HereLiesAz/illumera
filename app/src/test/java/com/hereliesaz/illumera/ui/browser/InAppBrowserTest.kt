@@ -1,5 +1,6 @@
 package com.hereliesaz.illumera.ui.browser
 
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
@@ -26,7 +27,7 @@ class InAppBrowserTest {
             }
         }
         compose.onNodeWithText("example.com").assertExists()
-        compose.onNodeWithText("CLOSE").performClick()
+        compose.onNodeWithContentDescription("Close").performClick()
         assertEquals(1, closed)
     }
 }
