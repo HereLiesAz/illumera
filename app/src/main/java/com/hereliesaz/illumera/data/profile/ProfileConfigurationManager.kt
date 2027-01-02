@@ -763,7 +763,8 @@ class ProfileConfigurationManager @Inject constructor(
         )
 
         val manifest = try {
-            withTimeout(5_000L) { addonRepository.fetchManifest(DEFAULT_CINEMETA_MANIFEST_URL) }
+            // OrNull: a timeout is a CancellationException and would cancel the whole setup.
+            kotlinx.coroutines.withTimeoutOrNull(5_000L) { addonRepository.fetchManifest(DEFAULT_CINEMETA_MANIFEST_URL) }
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (_: Exception) {
@@ -852,7 +853,7 @@ class ProfileConfigurationManager @Inject constructor(
             defaults.mapIndexed { index, entry ->
                 async {
                     val manifest = try {
-                        withTimeout(5_000L) { addonRepository.fetchManifest("${entry.url}/manifest.json") }
+                        kotlinx.coroutines.withTimeoutOrNull(5_000L) { addonRepository.fetchManifest("${entry.url}/manifest.json") }
                     } catch (e: CancellationException) {
                         throw e
                     } catch (_: Exception) {

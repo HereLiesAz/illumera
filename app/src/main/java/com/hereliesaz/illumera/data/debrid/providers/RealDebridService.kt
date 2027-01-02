@@ -96,7 +96,7 @@ open class RealDebridService @Inject constructor(private val http: DebridHttp) :
         val added = when (val result = http.post("$base/torrents/addMagnet", auth(apiKey), form = mapOf("magnet" to magnet))) {
             is DebridResult.Success -> result.value.asObjectOrNull()?.str("id")
                 ?: return DebridResult.Failure("Unexpected response from ${provider.displayName}")
-            is DebridResult.Failure -> return result
+            is DebridResult.Failure -> return refused("addMagnet", magnet, result)
         }
         // A new magnet converts first; the file choice opens once it is "waiting_files_selection".
         // From here the service has the magnet: being slow is not a refusal.
@@ -111,7 +111,7 @@ open class RealDebridService @Inject constructor(private val http: DebridHttp) :
                         "$base/torrents/selectFiles/$added", auth(apiKey), form = mapOf("files" to videoSelection(info))
                     )) {
                         is DebridResult.Success -> DebridResult.Success(Unit)
-                        is DebridResult.Failure -> r
+                        is DebridResult.Failure -> refused("selectFiles", magnet, r)
                     }
                 }
                 // Already past file selection (cached, or the account had it): nothing to do.
@@ -121,6 +121,13 @@ open class RealDebridService @Inject constructor(private val http: DebridHttp) :
             kotlinx.coroutines.delay(1_000)
         }
         return DebridResult.Success(Unit)
+    }
+
+    /** Records which call refused which torrent; the caller's message can't tell them apart. */
+    private fun refused(step: String, magnet: String, failure: DebridResult.Failure): DebridResult.Failure {
+        val hash = magnet.substringAfter("btih:", "").substringBefore('&')
+        android.util.Log.w("RealDebridService", "$step refused ${hash.ifEmpty { "(no hash)" }}: HTTP ${failure.httpStatus}", Throwable("$step call site"))
+        return failure
     }
 
     override suspend fun selectFiles(apiKey: String, item: DebridItem) {
