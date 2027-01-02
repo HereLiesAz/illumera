@@ -49,6 +49,16 @@ class ProfileConfigurationManagerTest {
     }
 
     @Test
+    fun slowDefaultAddonsDoNotCancelProfileSetup() = kotlinx.coroutines.test.runTest {
+        io.mockk.coEvery { addonRepository.fetchManifest(any()) } coAnswers { kotlinx.coroutines.awaitCancellation() }
+        manager.markPendingSetup(1)
+
+        manager.initializeFromScratch(1)
+
+        assertFalse(manager.needsInitialSetup(1))
+    }
+
+    @Test
     fun pendingSetupStateRoundTripsIndependentlyPerProfile() {
         manager.markPendingSetup(1)
         manager.markPendingSetup(2)
